@@ -2067,7 +2067,7 @@ function saveDetailedActivity(e){
   const date=String(fd.get('date')||activityDate()),nextAction=String(fd.get('nextAction')||'').trim(),dueDate=String(fd.get('dueDate')||'').trim();
   const record={id:'act_'+Date.now()+'_'+Math.random().toString(36).slice(2,7),kind:'detail',date,clientKey,clientId:client.ic||'',_clientId:client._clientId||'',clientName:client.client||'Linked client',caseId:caseObj?String(caseObj.id):'',pipelineName:caseObj?(caseObj.product||caseObj.type||'New business'):'',policyId:policy?String(policy.id):'',policyName:policy?(policy.product||policy.type||policy.policyNo||'Policy'):'',type,result,appointmentDate,notes:String(fd.get('notes')||'').trim(),nextAction,dueDate,blocker:'',pipelineStatusBefore:oldStage,pipelineStatusAfter:caseObj?(nextStage||oldStage):'',time:new Date().toLocaleTimeString('en-MY',{hour:'2-digit',minute:'2-digit',hour12:false})};
   // First durable write: activity must survive any later ledger/cloud error.
-  const st=activityStore();st.logs.push(record);saveActivityStore(st);saved=true;
+  const st=activityStore();st.logs.push(record);saveActivityStore(st);saved=true;if(window.cloudReady)window.cloudScheduleSync?.();
   try{
    if(nextStage&&caseObj&&nextStage!==oldStage){caseObj.status=nextStage;try{behaviourRecordTransition(oldStage,nextStage,caseObj,behaviourDate(new Date(date+'T00:00:00')))}catch(err){console.warn('Pipeline behaviour log skipped',err)}}
    if(appointmentDate&&caseObj)caseObj.appointmentDate=appointmentDate;
@@ -2079,7 +2079,6 @@ function saveDetailedActivity(e){
    ns.items.forEach(t=>{if(t.clientKey===clientKey&&t.status==='Pending'){t.status='Superseded';t.supersededAt=new Date().toISOString();t.supersededByActivityId=record.id;t.supersededReason='A newer Activity was recorded for this client';}});
    if(dueDate){ns.items.push({id:'na_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,8),clientKey,clientId:client.ic||'',clientName:client.client||'Client',caseId:caseObj?String(caseObj.id):'',sourceType:'activity',sourceId:String(record.id),description:nextAction||'Follow-up required',dueDate,status:'Pending',createdAt:new Date().toISOString()});}
    saveNextActionStore(ns);
-   if(window.cloudReady)window.cloudScheduleSync?.();
   }catch(postSaveError){console.error('Activity saved, but follow-up sync failed',postSaveError);toast('Activity saved locally; follow-up sync needs attention');}
   window.__activityClientFilter=clientKey;activityRender();
   if(submitBtn)submitBtn.textContent='Saved ✓';
@@ -4700,17 +4699,45 @@ html,body{width:100%!important;max-width:100%!important;overflow-x:hidden!import
     }
     return succeeded;
   }
+  let cloudRetryDelay=5000;
   function queueCloudSyncDrain(delay=0){
     if(!window.cloudReady||!cloudUser||!cloudSyncPending)return;
     clearTimeout(cloudTimer);
     cloudTimer=setTimeout(async()=>{
-      if(cloudLoading||cloudSyncing){queueCloudSyncDrain(350);return;}
+      if(cloudLoading||cloudSyncing){queueCloudSyncDrain(500);return;}
       if(cloudSyncDrainRunning)return;
       cloudSyncDrainRunning=true;
-      const snapshot=pendingActivitySnapshot;
-      cloudSyncPending=false;pendingActivitySnapshot=null;
-      try{await cloudUploadAll(snapshot)}
-      finally{cloudSyncDrainRunning=false;if(cloudSyncPending)queueCloudSyncDrain(250)}
+      const snapshot=cloneForSync(pendingActivitySnapshot||activityStore());
+      let ok=false;
+      try{
+        ok=await cloudUploadAll(snapshot);
+        if(ok){
+          const latest=pendingActivitySnapshot;
+          if(latest&&stableSyncJson(latest)!==stableSyncJson(snapshot)){
+            cloudSyncPending=true;
+            queueCloudSyncDrain(250);
+          }else{
+            cloudSyncPending=false;
+            pendingActivitySnapshot=null;
+            cloudRetryDelay=5000;
+          }
+        }else{
+          // Keep the exact payload until the cloud confirms it; never drop a failed snapshot.
+          cloudSyncPending=true;
+          pendingActivitySnapshot=pendingActivitySnapshot||snapshot;
+          queueCloudSyncDrain(cloudRetryDelay);
+          cloudRetryDelay=Math.min(cloudRetryDelay*2,60000);
+        }
+      }catch(err){
+        console.error('Queued cloud sync failed; retained for retry',err);
+        cloudSyncPending=true;
+        pendingActivitySnapshot=pendingActivitySnapshot||snapshot;
+        queueCloudSyncDrain(cloudRetryDelay);
+        cloudRetryDelay=Math.min(cloudRetryDelay*2,60000);
+      }finally{
+        cloudSyncDrainRunning=false;
+        if(cloudSyncPending&&!cloudTimer)queueCloudSyncDrain(250);
+      }
     },delay);
   }
   window.cloudScheduleSync=function(){
@@ -4776,7 +4803,10 @@ html,body{width:100%!important;max-width:100%!important;overflow-x:hidden!import
     if(!db.clientAliases.length&&Array.isArray(legacyAliasesRow?.setting_value))db.clientAliases=legacyAliasesRow.setting_value;
     if(settingsRow?.setting_value)db.settings={...structuredClone(defaults),...settingsRow.setting_value};
     if(behaviourRow?.setting_value)db.behaviourTracker=behaviourRow.setting_value;
-    if(activitiesRow?.setting_value&&Array.isArray(activitiesRow.setting_value.logs)){localStorage.setItem(ACTIVITY_KEY,JSON.stringify(activitiesRow.setting_value));}
+    if(activitiesRow?.setting_value&&Array.isArray(activitiesRow.setting_value.logs)){
+      const safeActivities=(cloudSyncPending&&pendingActivitySnapshot)?pendingActivitySnapshot:activitiesRow.setting_value;
+      localStorage.setItem(ACTIVITY_KEY,JSON.stringify(safeActivities));
+    }
     if(langRow?.setting_value?.lang){appLang=langRow.setting_value.lang;localStorage.setItem('salesTrackerLang',appLang)}
     db.notificationPrefs={...DEFAULT_NOTIFICATION_PREFS,...(notifRow?.setting_value||db.notificationPrefs||{})};
     db.cases.forEach(c=>{c.status=normalizeStatus(c.status);c.product=normalizeProduct(c.product)});
@@ -4814,6 +4844,11 @@ html,body{width:100%!important;max-width:100%!important;overflow-x:hidden!import
       const hadLocalAliases=Array.isArray(db.clientAliases)&&db.clientAliases.length>0;
       const cloudHasActivities=(data.settings||[]).some(x=>x.setting_key==='dailyActivities');
       const cloudHasAliases=(data.aliases||[]).length>0;
+      if(cloudSyncPending&&pendingActivitySnapshot){
+        const row=(data.settings||[]).find(x=>x.setting_key==='dailyActivities');
+        if(row)row.setting_value=pendingActivitySnapshot;
+        else data.settings.push({setting_key:'dailyActivities',setting_value:pendingActivitySnapshot});
+      }
       cloudToLocal(data);
       // If Cloud has no Motion rows but this device has recoverable records,
       // preserve them locally and upload them instead of silently erasing them.
@@ -4839,10 +4874,20 @@ html,body{width:100%!important;max-width:100%!important;overflow-x:hidden!import
   let rtTimer=null;
   function cloudRealtimeChanged(){
     if(cloudSyncing||cloudLoading)return;
+    if(cloudSyncPending){queueCloudSyncDrain(250);return;}
     clearTimeout(rtTimer);rtTimer=setTimeout(async()=>{try{await fetchAndApply();cloudSyncStatus('Synced','')}catch(e){console.error(e)}},500);
   }
   async function afterLogin(session){
     cloudUser=session.user; window.salesTrackerUser=cloudUser; window.cloudReady=true;
+    if(!window.__salesTrackerOnlineSyncBound){
+      window.__salesTrackerOnlineSyncBound=true;
+      window.addEventListener('online',()=>{
+        if(window.cloudReady&&cloudUser){
+          if(!pendingActivitySnapshot)pendingActivitySnapshot=cloneForSync(activityStore());
+          cloudSyncPending=true;queueCloudSyncDrain(500);
+        }
+      });
+    }
     try{
       const {error}=await sb.from('profiles').upsert({id:cloudUser.id,email:cloudUser.email||'',display_name:cloudUser.user_metadata?.name||cloudUser.email||'',updated_at:new Date().toISOString()},{onConflict:'id'});
       if(error)throw error;
