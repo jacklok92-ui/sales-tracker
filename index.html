@@ -2067,7 +2067,7 @@ function saveDetailedActivity(e){
   const date=String(fd.get('date')||activityDate()),nextAction=String(fd.get('nextAction')||'').trim(),dueDate=String(fd.get('dueDate')||'').trim();
   const record={id:'act_'+Date.now()+'_'+Math.random().toString(36).slice(2,7),kind:'detail',date,clientKey,clientId:client.ic||'',_clientId:client._clientId||'',clientName:client.client||'Linked client',caseId:caseObj?String(caseObj.id):'',pipelineName:caseObj?(caseObj.product||caseObj.type||'New business'):'',policyId:policy?String(policy.id):'',policyName:policy?(policy.product||policy.type||policy.policyNo||'Policy'):'',type,result,appointmentDate,notes:String(fd.get('notes')||'').trim(),nextAction,dueDate,blocker:'',pipelineStatusBefore:oldStage,pipelineStatusAfter:caseObj?(nextStage||oldStage):'',time:new Date().toLocaleTimeString('en-MY',{hour:'2-digit',minute:'2-digit',hour12:false})};
   // First durable write: activity must survive any later ledger/cloud error.
-  const st=activityStore();st.logs.push(record);saveActivityStore(st);saved=true;if(window.cloudReady)window.cloudScheduleSync?.();
+  const st=activityStore();st.logs.push(record);saveActivityStore(st);saved=true;
   try{
    if(nextStage&&caseObj&&nextStage!==oldStage){caseObj.status=nextStage;try{behaviourRecordTransition(oldStage,nextStage,caseObj,behaviourDate(new Date(date+'T00:00:00')))}catch(err){console.warn('Pipeline behaviour log skipped',err)}}
    if(appointmentDate&&caseObj)caseObj.appointmentDate=appointmentDate;
@@ -2079,6 +2079,7 @@ function saveDetailedActivity(e){
    ns.items.forEach(t=>{if(t.clientKey===clientKey&&t.status==='Pending'){t.status='Superseded';t.supersededAt=new Date().toISOString();t.supersededByActivityId=record.id;t.supersededReason='A newer Activity was recorded for this client';}});
    if(dueDate){ns.items.push({id:'na_'+Date.now().toString(36)+'_'+Math.random().toString(36).slice(2,8),clientKey,clientId:client.ic||'',clientName:client.client||'Client',caseId:caseObj?String(caseObj.id):'',sourceType:'activity',sourceId:String(record.id),description:nextAction||'Follow-up required',dueDate,status:'Pending',createdAt:new Date().toISOString()});}
    saveNextActionStore(ns);
+   if(window.cloudReady)window.cloudScheduleSync?.();
   }catch(postSaveError){console.error('Activity saved, but follow-up sync failed',postSaveError);toast('Activity saved locally; follow-up sync needs attention');}
   window.__activityClientFilter=clientKey;activityRender();
   if(submitBtn)submitBtn.textContent='Saved ✓';
@@ -3932,7 +3933,7 @@ function homeNextActionDue(){
   document.getElementById('settings').innerHTML=`<div class="settingsPage"><div class="settingsTitle">Settings</div>
    <div class="settingsGroup"><div class="settingsGroupTitle">Appearance</div><div class="iosList appearanceIOS"><div class="appearanceIOS"><div class="row"><div><div class="rowTitle">Appearance</div><div class="rowSub">Light, Dark or follow iPhone system</div></div><span>◐</span></div><div class="appearanceSegment"><button class="appearanceOption ${(!db.settings.theme||['light','ivory','sage','slate','sand'].includes(db.settings.theme))?'active':''}" onclick="setThemeMode('light')"><span>☀︎</span><b>Light</b></button><button class="appearanceOption ${db.settings.theme==='dark'?'active':''}" onclick="setThemeMode('dark')"><span>☾</span><b>Dark</b></button><button class="appearanceOption ${db.settings.theme==='system'?'active':''}" onclick="setThemeMode('system')"><span>◐</span><b>System</b></button></div></div></div></div>
    <div class="settingsGroup"><div class="settingsGroupTitle">Reports</div><div class="iosList"><div class="iosRow" role="button" tabindex="0" onclick="generateSalesReportPDF(event)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();generateSalesReportPDF(event)}"><div class="rowIcon" style="background:linear-gradient(145deg,#e7e2ff,#d6ceff);color:#6548d7">PDF</div><div class="rowBody"><div class="rowTitle">Generate Sales Report</div><div class="rowSub">Choose YTD, MTD, Monthly or Annual PDF report</div></div><div class="iosChevron">›</div></div></div></div>
-   <div class="settingsGroup"><div class="settingsGroupTitle">Data & Sync</div><div class="iosList"><div class="iosRow" onclick="backupData()"><div class="rowIcon">↓</div><div class="rowBody"><div class="rowTitle">Backup Data</div><div class="rowSub">Export all data and settings</div></div><div class="iosChevron">›</div></div><div class="iosRow" onclick="document.getElementById('restoreBackupInput').click()"><div class="rowIcon">↑</div><div class="rowBody"><div class="rowTitle">Restore Data</div><div class="rowSub">Restore from a Sales Tracker backup</div></div><div class="iosChevron">›</div></div><input id="restoreBackupInput" type="file" accept="application/json,.json" style="display:none" onchange="restoreBackup(event)"><div class="iosRow" onclick="resetData()"><div class="rowIcon" style="background:rgba(255,59,48,.1);color:#ff3b30">!</div><div class="rowBody"><div class="rowTitle" style="color:#ff3b30">Reset All Data</div><div class="rowSub">Delete cases, clients, settings and history</div></div><div class="iosChevron">›</div></div></div></div>
+   <div class="settingsGroup"><div class="settingsGroupTitle">Data & Sync</div><div class="iosList"><div class="iosRow" style="padding:14px 16px"><div class="rowIcon" style="background:rgba(52,120,246,.12);color:#3478f6">↻</div><div class="rowBody"><div class="rowTitle">Cloud Sync</div><div class="rowSub">Send the latest local data to Supabase. Use this if automatic sync failed.</div></div><button class="secondary" id="manualCloudSyncBtn" style="white-space:nowrap;min-width:104px" onclick="cloudManualSync()">Sync Now</button></div><div class="iosRow" onclick="backupData()"><div class="rowIcon">↓</div><div class="rowBody"><div class="rowTitle">Backup Data</div><div class="rowSub">Export all data and settings</div></div><div class="iosChevron">›</div></div><div class="iosRow" onclick="document.getElementById('restoreBackupInput').click()"><div class="rowIcon">↑</div><div class="rowBody"><div class="rowTitle">Restore Data</div><div class="rowSub">Restore from a Sales Tracker backup</div></div><div class="iosChevron">›</div></div><input id="restoreBackupInput" type="file" accept="application/json,.json" style="display:none" onchange="restoreBackup(event)"><div class="iosRow" onclick="resetData()"><div class="rowIcon" style="background:rgba(255,59,48,.1);color:#ff3b30">!</div><div class="rowBody"><div class="rowTitle" style="color:#ff3b30">Reset All Data</div><div class="rowSub">Delete cases, clients, settings and history</div></div><div class="iosChevron">›</div></div></div></div>
    <div class="settingsGroup"><div class="settingsGroupTitle">Local Auto Backup</div><div class="iosList" style="padding:14px"><div class="row" style="align-items:center"><div style="flex:1"><div class="rowTitle">Daily JSON backup</div><div class="rowSub">Saved locally on this device, separate from Cloud Sync.</div></div><label class="soundSwitch"><input type="checkbox" ${db.settings.localAutoBackupEnabled!==false?'checked':''} onchange="setLocalAutoBackupEnabled(this.checked)"><span class="soundSwitchTrack"></span></label></div><div class="rowSub" id="localBackupStatusIOS" style="margin:8px 0 12px">Checking latest local snapshot…</div><div class="actions"><button class="secondary" onclick="createLocalAutoBackup(true).then(()=>{updateLocalBackupStatus();toast('Local snapshot saved')})">＋ Backup Now</button><button class="secondary" onclick="downloadLatestLocalBackup()">↓ Export Latest JSON</button></div></div></div>
    <div class="settingsGroup"><div class="settingsGroupTitle">External Backup Reminder</div><div class="iosList">
     <div class="iosRow"><div class="rowIcon">☁</div><div class="rowBody"><div class="rowTitle">Push Reminder</div><div class="rowSub">Receive a reminder even when the app is closed. Requires Push Notifications to be enabled.</div></div><button class="notifToggle ${db.notificationPrefs?.backupReminderPush!==false?'on':''}" onclick="event.stopPropagation();toggleNotificationPref('backupReminderPush')">${db.notificationPrefs?.backupReminderPush!==false?'ON':'OFF'}</button></div>
@@ -4699,45 +4700,22 @@ html,body{width:100%!important;max-width:100%!important;overflow-x:hidden!import
     }
     return succeeded;
   }
-  let cloudRetryDelay=5000;
   function queueCloudSyncDrain(delay=0){
     if(!window.cloudReady||!cloudUser||!cloudSyncPending)return;
     clearTimeout(cloudTimer);
     cloudTimer=setTimeout(async()=>{
-      if(cloudLoading||cloudSyncing){queueCloudSyncDrain(500);return;}
+      if(cloudLoading||cloudSyncing){queueCloudSyncDrain(350);return;}
       if(cloudSyncDrainRunning)return;
       cloudSyncDrainRunning=true;
-      const snapshot=cloneForSync(pendingActivitySnapshot||activityStore());
-      let ok=false;
+      const snapshot=pendingActivitySnapshot;
+      cloudSyncPending=false;pendingActivitySnapshot=null;
+      let uploadSucceeded=false;
       try{
-        ok=await cloudUploadAll(snapshot);
-        if(ok){
-          const latest=pendingActivitySnapshot;
-          if(latest&&stableSyncJson(latest)!==stableSyncJson(snapshot)){
-            cloudSyncPending=true;
-            queueCloudSyncDrain(250);
-          }else{
-            cloudSyncPending=false;
-            pendingActivitySnapshot=null;
-            cloudRetryDelay=5000;
-          }
-        }else{
-          // Keep the exact payload until the cloud confirms it; never drop a failed snapshot.
-          cloudSyncPending=true;
-          pendingActivitySnapshot=pendingActivitySnapshot||snapshot;
-          queueCloudSyncDrain(cloudRetryDelay);
-          cloudRetryDelay=Math.min(cloudRetryDelay*2,60000);
-        }
-      }catch(err){
-        console.error('Queued cloud sync failed; retained for retry',err);
-        cloudSyncPending=true;
-        pendingActivitySnapshot=pendingActivitySnapshot||snapshot;
-        queueCloudSyncDrain(cloudRetryDelay);
-        cloudRetryDelay=Math.min(cloudRetryDelay*2,60000);
-      }finally{
-        cloudSyncDrainRunning=false;
-        if(cloudSyncPending&&!cloudTimer)queueCloudSyncDrain(250);
+        uploadSucceeded=await cloudUploadAll(snapshot);
+        // Keep the failed snapshot queued for a later manual retry. Do not spin in an endless retry loop.
+        if(!uploadSucceeded&&!cloudSyncPending){cloudSyncPending=true;pendingActivitySnapshot=snapshot||cloneForSync(activityStore());}
       }
+      finally{cloudSyncDrainRunning=false;if(uploadSucceeded&&cloudSyncPending)queueCloudSyncDrain(250)}
     },delay);
   }
   window.cloudScheduleSync=function(){
@@ -4747,6 +4725,37 @@ html,body{width:100%!important;max-width:100%!important;overflow-x:hidden!import
     pendingActivitySnapshot=cloneForSync(activityStore());
     queueCloudSyncDrain(650);
   };
+  window.cloudManualSync=async function(){
+    const button=document.getElementById('manualCloudSyncBtn');
+    if(manualSyncRunning)return;
+    if(!window.cloudReady||!cloudUser){alert('Please sign in and wait for Cloud Sync to connect before trying again.');return;}
+    manualSyncRunning=true;
+    if(button){button.disabled=true;button.textContent='Syncing…'}
+    try{
+      clearTimeout(cloudTimer);
+      // Let any in-flight automatic upload finish before starting the manual upload.
+      while(cloudSyncing||cloudSyncDrainRunning||cloudLoading) await new Promise(resolve=>setTimeout(resolve,120));
+      clearTimeout(cloudTimer);
+      cloudSyncPending=false;pendingActivitySnapshot=null;
+      const latestActivitySnapshot=cloneForSync(activityStore());
+      const succeeded=await cloudUploadAll(latestActivitySnapshot);
+      if(!succeeded&&!cloudSyncPending){
+        // Retain the newest local activity snapshot so another tap can retry it safely.
+        cloudSyncPending=true;pendingActivitySnapshot=cloneForSync(activityStore());
+      }
+      if(succeeded)toast('Cloud sync completed and verified');
+      else toast('Sync failed. Your local data is kept; tap Sync Now to retry.');
+    }catch(e){
+      console.error('Manual cloud sync failed',e);
+      cloudSyncPending=true;pendingActivitySnapshot=cloneForSync(activityStore());
+      cloudSyncStatus('Sync failed · '+(e?.message||'Unknown error'),'off');
+      toast('Sync failed. Your local data is kept; tap Sync Now to retry.');
+    }finally{
+      manualSyncRunning=false;
+      if(button){button.disabled=false;button.textContent='Sync Now'}
+    }
+  };
+  let manualSyncRunning=false;
   async function fetchCloud(){
     const [clientsR,policiesR,motionsR,contestsR,covR,settingsR,aliasesR]=await Promise.all([
       sb.from('clients').select('*').order('name'),
@@ -4803,10 +4812,7 @@ html,body{width:100%!important;max-width:100%!important;overflow-x:hidden!import
     if(!db.clientAliases.length&&Array.isArray(legacyAliasesRow?.setting_value))db.clientAliases=legacyAliasesRow.setting_value;
     if(settingsRow?.setting_value)db.settings={...structuredClone(defaults),...settingsRow.setting_value};
     if(behaviourRow?.setting_value)db.behaviourTracker=behaviourRow.setting_value;
-    if(activitiesRow?.setting_value&&Array.isArray(activitiesRow.setting_value.logs)){
-      const safeActivities=(cloudSyncPending&&pendingActivitySnapshot)?pendingActivitySnapshot:activitiesRow.setting_value;
-      localStorage.setItem(ACTIVITY_KEY,JSON.stringify(safeActivities));
-    }
+    if(activitiesRow?.setting_value&&Array.isArray(activitiesRow.setting_value.logs)){localStorage.setItem(ACTIVITY_KEY,JSON.stringify(activitiesRow.setting_value));}
     if(langRow?.setting_value?.lang){appLang=langRow.setting_value.lang;localStorage.setItem('salesTrackerLang',appLang)}
     db.notificationPrefs={...DEFAULT_NOTIFICATION_PREFS,...(notifRow?.setting_value||db.notificationPrefs||{})};
     db.cases.forEach(c=>{c.status=normalizeStatus(c.status);c.product=normalizeProduct(c.product)});
@@ -4844,11 +4850,6 @@ html,body{width:100%!important;max-width:100%!important;overflow-x:hidden!import
       const hadLocalAliases=Array.isArray(db.clientAliases)&&db.clientAliases.length>0;
       const cloudHasActivities=(data.settings||[]).some(x=>x.setting_key==='dailyActivities');
       const cloudHasAliases=(data.aliases||[]).length>0;
-      if(cloudSyncPending&&pendingActivitySnapshot){
-        const row=(data.settings||[]).find(x=>x.setting_key==='dailyActivities');
-        if(row)row.setting_value=pendingActivitySnapshot;
-        else data.settings.push({setting_key:'dailyActivities',setting_value:pendingActivitySnapshot});
-      }
       cloudToLocal(data);
       // If Cloud has no Motion rows but this device has recoverable records,
       // preserve them locally and upload them instead of silently erasing them.
@@ -4874,20 +4875,10 @@ html,body{width:100%!important;max-width:100%!important;overflow-x:hidden!import
   let rtTimer=null;
   function cloudRealtimeChanged(){
     if(cloudSyncing||cloudLoading)return;
-    if(cloudSyncPending){queueCloudSyncDrain(250);return;}
     clearTimeout(rtTimer);rtTimer=setTimeout(async()=>{try{await fetchAndApply();cloudSyncStatus('Synced','')}catch(e){console.error(e)}},500);
   }
   async function afterLogin(session){
     cloudUser=session.user; window.salesTrackerUser=cloudUser; window.cloudReady=true;
-    if(!window.__salesTrackerOnlineSyncBound){
-      window.__salesTrackerOnlineSyncBound=true;
-      window.addEventListener('online',()=>{
-        if(window.cloudReady&&cloudUser){
-          if(!pendingActivitySnapshot)pendingActivitySnapshot=cloneForSync(activityStore());
-          cloudSyncPending=true;queueCloudSyncDrain(500);
-        }
-      });
-    }
     try{
       const {error}=await sb.from('profiles').upsert({id:cloudUser.id,email:cloudUser.email||'',display_name:cloudUser.user_metadata?.name||cloudUser.email||'',updated_at:new Date().toISOString()},{onConflict:'id'});
       if(error)throw error;
@@ -5035,6 +5026,7 @@ html,body{width:100%!important;max-width:100%!important;overflow-x:hidden!import
     'Historical production':'历史业绩','历史业绩':'Historical production','Client directory':'客户目录','客户目录':'Client directory','Protection analysis':'保障分析','保障分析':'Protection analysis','Commission & trend':'佣金与趋势','佣金与趋势':'Commission & trend','Targets & progress':'目标与进度','目标与进度':'Targets & progress','Appearance & data':'外观与资料','外观与资料':'Appearance & data',
     'Appearance':'外观','外观':'Appearance','Light, Dark or follow iPhone system':'浅色、深色或跟随 iPhone 系统','浅色、深色或跟随 iPhone 系统':'Light, Dark or follow iPhone system','Light':'浅色','浅色':'Light','Dark':'深色','深色':'Dark','System':'跟随系统','跟随系统':'System',
     'Backup Data':'备份资料','备份资料':'Backup Data','Restore Data':'恢复资料','恢复资料':'Restore Data','Reset All Data':'重置全部资料','重置全部资料':'Reset All Data',
+    'Cloud Sync':'云端同步','云端同步':'Cloud Sync','Send the latest local data to Supabase. Use this if automatic sync failed.':'将本机最新资料同步到 Supabase。若自动同步失败，可在这里手动重试。','Sync Now':'立即同步','立即同步':'Sync Now',
     'Push Notifications':'推送通知','推送通知':'Push Notifications','Enable on this device':'在此设备启用','在此设备启用':'Enable on this device','Send Test Notification':'发送测试通知','发送测试通知':'Send Test Notification','Daily Briefing':'每日简报','每日简报':'Daily Briefing','Pipeline Reminders':'管线提醒','管线提醒':'Pipeline Reminders','Inactive Day Reminder':'无业绩日提醒','无业绩日提醒':'Inactive Day Reminder','Monthly Progress':'每月进度','每月进度':'Monthly Progress','Quiet Hours':'静音时间','静音时间':'Quiet Hours',
     'Time':'时间','时间':'Time','Day of month':'每月日期','每月日期':'Day of month','Choose the month you want to view on Home. Production, TPC and Cases will follow this month.':'选择首页要查看的月份。业绩、TPC 和案件会跟随这个月份。',
     'Coverage Calculator':'保障计算器','保障计算器':'Coverage Calculator','Life Coverage Breakdown':'人寿保障分析','人寿保障分析':'Life Coverage Breakdown','Critical Illness Coverage Breakdown':'重大疾病保障分析','重大疾病保障分析':'Critical Illness Coverage Breakdown',
