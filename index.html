@@ -2143,7 +2143,26 @@ function saveEditedActivity(e,id){
  migrateLegacyNextActions();
 localStorage.setItem(KEY,JSON.stringify(db));if(window.cloudReady)window.cloudScheduleSync?.();closeModal();activityRender();render();toast('Activity and Next Action updated');
 }
-function deleteActivityLog(id){if(!confirm('Delete this activity record?'))return;const st=activityStore();st.logs=st.logs.filter(x=>x.id!==id);saveActivityStore(st);if(window.cloudReady)window.cloudScheduleSync?.();activityRender()}
+function deleteActivityLog(id){
+ if(!confirm('Delete this activity record?'))return;
+ const st=activityStore(),target=st.logs.find(x=>String(x.id)===String(id));
+ st.logs=st.logs.filter(x=>String(x.id)!==String(id));saveActivityStore(st);
+ try{
+  if(target&&target.type==='Policy Servicing'){
+   const key='salesTrackerServicingTasksV1',svc=JSON.parse(localStorage.getItem(key)||'{}');
+   const removed=(svc.tasks||[]).filter(t=>String(t.sourceActivityId||'')===String(id));
+   if(removed.length){
+    svc.tasks=svc.tasks.filter(t=>String(t.sourceActivityId||'')!==String(id));
+    svc.syncQueue=Array.isArray(svc.syncQueue)?svc.syncQueue:[];
+    svc.deletedTaskIds=Array.isArray(svc.deletedTaskIds)?svc.deletedTaskIds:[];
+    removed.forEach(t=>{svc.syncQueue=svc.syncQueue.filter(q=>q!==t.id);if(!svc.deletedTaskIds.includes(t.id))svc.deletedTaskIds.push(t.id);});
+    svc.lastSyncStatus='pending';localStorage.setItem(key,JSON.stringify(svc));
+   }
+  }
+ }catch(err){console.error('Linked servicing task cleanup failed',err);toast('Activity deleted; linked task cleanup needs attention');}
+ if(window.cloudReady)window.cloudScheduleSync?.();activityRender();
+ try{if(window.render)window.render();if(window.openServicingCentre&&document.getElementById('servicing')&&!document.getElementById('servicing').classList.contains('hide'))window.openServicingCentre();}catch(e){console.warn('Servicing UI refresh skipped',e)}
+}
 function exportActivityLogs(){const blob=new Blob([JSON.stringify(activityStore(),null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='CRM_Daily_Activities.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 
 function show(id,btn){document.querySelectorAll('main section').forEach(x=>x.classList.add('hide'));document.getElementById(id).classList.remove('hide');document.querySelectorAll('nav button').forEach(x=>x.classList.remove('active'));btn.classList.add('active');render()};const __salesTrackerShowOriginal=show;show=function(id,btn){__salesTrackerShowOriginal(id,btn);if(id==='servicing'&&window.svcOpenPage)window.svcOpenPage();}
@@ -5427,6 +5446,16 @@ function badge(status){const color=['Overdue','Rejected'].includes(status)?'#b42
 function syncActivitiesIntoTasks(){
  try{
   const ast=activityStore(),svc=store();let changed=false;
+  // Remove orphaned auto-linked tasks when their source Activity was deleted.
+  const activityIds=new Set((ast.logs||[]).map(a=>String(a.id)));
+  const orphaned=svc.tasks.filter(t=>t.sourceActivityId&&!activityIds.has(String(t.sourceActivityId)));
+  if(orphaned.length){
+   svc.tasks=svc.tasks.filter(t=>!t.sourceActivityId||activityIds.has(String(t.sourceActivityId)));
+   svc.deletedTaskIds=Array.isArray(svc.deletedTaskIds)?svc.deletedTaskIds:[];
+   svc.syncQueue=Array.isArray(svc.syncQueue)?svc.syncQueue:[];
+   orphaned.forEach(t=>{svc.syncQueue=svc.syncQueue.filter(id=>id!==t.id);if(!svc.deletedTaskIds.includes(t.id))svc.deletedTaskIds.push(t.id);});
+   changed=true;
+  }
   (ast.logs||[]).filter(a=>a.type==='Policy Servicing'&&(a.nextAction||a.dueDate||a.result==='Submitted'||a.result==='Pending Document')).forEach(a=>{
    if(svc.tasks.some(t=>String(t.sourceActivityId||'')===String(a.id)))return;
    const txt=String((a.notes||'')+' '+(a.nextAction||'')).toLowerCase();
