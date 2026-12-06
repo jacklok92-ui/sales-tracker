@@ -2026,7 +2026,7 @@ function activityRender(){
  <div class="activitySectionHead"><div><h2>⚡ Quick Log</h2><div class="activitySectionSub" style="margin:4px 0 0">Choose an activity to prefill the form below, then link it to any client.</div></div></div>
  <div class="activityPanel"><div class="activityQuickLogGrid">${[['Build Rappo / Catch Up','🤝'],['Policy Review','🛡️'],['Policy Servicing','⚙️'],['Follow Up','🔁'],['Appointment','📅'],['Application / Proposal','📄']].map(([t,i])=>`<button class="activityQuickLogBtn" onclick="activityQuickLog('${activityEsc(t)}','${activityEsc(chosen)}')"><span>${i}</span><b>${activityEsc(t)}</b></button>`).join('')}</div></div>
  <div class="activitySectionHead"><div><h2>👤 Client Activity History</h2><div class="activitySectionSub" style="margin:4px 0 0">One client profile can contain multiple policies and active pipeline cases</div></div></div>
- <div class="activityPanel"><label class="activityProfileSelect">Search Client<input type="search" id="activityHistorySearch" placeholder="Search client name / IC…" oninput="activityFilterHistoryClient(this)" autocomplete="off" value="${activityEsc(window.__activityHistorySearch||'')}"></label><label class="activityProfileSelect">Client<select id="activityHistoryClientSelect" onchange="activityChooseClient(this.value)">${clientOpts}</select></label>${selectedClient?`<div class="activityProfileCard"><b>${activityEsc(selectedRecord?.client||'Client')}</b><span>${activityEsc(selectedRecord?.ic||'') } · ${selectedRecord?.policies.length||0} policy record(s) · ${selectedRecord?.pipelines.length||0} active pipeline case(s)</span><div class="activityProfileStats"><div><strong>${selectedLogs.length}</strong><small>Total activities</small></div><div><strong>${activityEsc(selectedLogs.map(x=>x.date).sort().slice(-1)[0]||'—')}</strong><small>Last activity</small></div></div></div><div style="margin-top:12px">${selectedLogs.length?selectedLogs.slice().sort((a,b)=>(b.date||'').localeCompare(a.date||'')).map(x=>`<div class="activityLogItem"><div class="activityLogTop"><b>${activityEsc(x.type)}</b><span class="small">${activityEsc(x.result||'')}</span></div><div class="small muted">${activityEsc(x.date)} · ${activityEsc(x.time||'')}${x.policyName?' · '+activityEsc(x.policyName):''}${x.pipelineName?' · '+activityEsc(x.pipelineName):''}</div>${x.notes?`<div class="small">${activityEsc(x.notes)}</div>`:''}${x.nextAction?`<div class="small">Next: ${activityEsc(x.nextAction)}${x.dueDate?' · Due '+activityEsc(x.dueDate):''}</div>`:''}<div class="activityLogFoot"><button class="textButton" onclick="editActivityLog('${activityEsc(x.id)}')">Edit</button></div></div>`).join(''):'<div class="activityEmpty">No activity history for this client yet.</div>'}</div>`:'<div class="activityEmpty">Choose a client above to view their complete activity timeline.</div>'}</div>
+ <div class="activityPanel"><label class="activityProfileSelect" style="position:relative">Search Client<input type="search" id="activityHistorySearch" placeholder="Type client name / IC to see matches…" oninput="activityFilterHistoryClient(this)" autocomplete="off" value="${activityEsc(window.__activityHistorySearch||'')}"><div id="activityHistorySearchResults" style="display:none;position:absolute;z-index:30;left:0;right:0;top:100%;max-height:240px;overflow:auto;background:var(--ios-card-solid,#fff);border:1px solid var(--ios-line);border-radius:12px;box-shadow:0 8px 24px rgba(0,0,0,.12)"></div></label><label class="activityProfileSelect">Client<select id="activityHistoryClientSelect" onchange="activityChooseClient(this.value)">${clientOpts}</select></label>${selectedClient?`<div class="activityProfileCard"><b>${activityEsc(selectedRecord?.client||'Client')}</b><span>${activityEsc(selectedRecord?.ic||'') } · ${selectedRecord?.policies.length||0} policy record(s) · ${selectedRecord?.pipelines.length||0} active pipeline case(s)</span><div class="activityProfileStats"><div><strong>${selectedLogs.length}</strong><small>Total activities</small></div><div><strong>${activityEsc(selectedLogs.map(x=>x.date).sort().slice(-1)[0]||'—')}</strong><small>Last activity</small></div></div></div><div style="margin-top:12px">${selectedLogs.length?selectedLogs.slice().sort((a,b)=>(b.date||'').localeCompare(a.date||'')).map(x=>`<div class="activityLogItem"><div class="activityLogTop"><b>${activityEsc(x.type)}</b><span class="small">${activityEsc(x.result||'')}</span></div><div class="small muted">${activityEsc(x.date)} · ${activityEsc(x.time||'')}${x.policyName?' · '+activityEsc(x.policyName):''}${x.pipelineName?' · '+activityEsc(x.pipelineName):''}</div>${x.notes?`<div class="small">${activityEsc(x.notes)}</div>`:''}${x.nextAction?`<div class="small">Next: ${activityEsc(x.nextAction)}${x.dueDate?' · Due '+activityEsc(x.dueDate):''}</div>`:''}<div class="activityLogFoot"><button class="textButton" onclick="editActivityLog('${activityEsc(x.id)}')">Edit</button></div></div>`).join(''):'<div class="activityEmpty">No activity history for this client yet.</div>'}</div>`:'<div class="activityEmpty">Choose a client above to view their complete activity timeline.</div>'}</div>
  <div class="activitySectionHead"><div><h2>＋ Detailed Activity</h2><div class="activitySectionSub" style="margin:4px 0 0">Link the activity to a client, with an optional policy or Pipeline case.</div></div></div>
  <div class="activityPanel"><form id="activityDetailForm" onsubmit="saveDetailedActivity(event)"><div class="activityFormGrid">
  <label>Activity Date<input name="date" type="date" value="${activityEsc(chosen)}" required></label>
@@ -2046,7 +2046,23 @@ function activityRender(){
 }
 function activityShiftMonth(delta){const el=document.getElementById('activityReportDate');const d=new Date((el?.value||activityDate())+'T00:00:00');d.setMonth(d.getMonth()+delta,1);const next=`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-01`;if(el)el.value=next;activityRender()}
 function activitySelectDate(d){const el=document.getElementById('activityReportDate');if(el)el.value=d;activityRender()}
-function activityFilterHistoryClient(input){window.__activityHistorySearch=input.value||'';const select=document.getElementById('activityHistoryClientSelect');if(!select)return;const norm=v=>String(v??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().trim(),q=norm(input.value),matches=activityClientRows().filter(c=>!q||[c.client,c.ic].some(v=>norm(v).includes(q)));select.innerHTML='<option value="">Choose a client…</option>'+matches.map(c=>`<option value="${activityEsc(c.key)}" ${c.key===window.__activityClientFilter?'selected':''}>${activityEsc(c.client)}${c.ic?' · '+activityEsc(c.ic):''}</option>`).join('');if(window.__activityClientFilter&&!matches.some(c=>c.key===window.__activityClientFilter)){window.__activityClientFilter='';activityRender()}}
+function activityFilterHistoryClient(input){
+ window.__activityHistorySearch=input.value||'';
+ const select=document.getElementById('activityHistoryClientSelect'),results=document.getElementById('activityHistorySearchResults');
+ if(!select)return;
+ const norm=v=>String(v??'').normalize('NFD').replace(/[\\u0300-\\u036f]/g,'').toLowerCase().trim(),q=norm(input.value);
+ const matches=activityClientRows().filter(c=>!q||[c.client,c.ic].some(v=>norm(v).includes(q)));
+ select.innerHTML='<option value="">Choose a client…</option>'+matches.map(c=>`<option value="${activityEsc(c.key)}" ${c.key===window.__activityClientFilter?'selected':''}>${activityEsc(c.client)}${c.ic?' · '+activityEsc(c.ic):''}</option>`).join('');
+ if(results){results.innerHTML=q?(matches.length?matches.slice(0,12).map(c=>`<button type="button" onclick="activityChooseHistorySearchClient('${activityEsc(c.key)}')" style="display:block;width:100%;text-align:left;padding:11px 13px;border:0;border-bottom:1px solid var(--ios-line);background:transparent;color:var(--ios-text);font:inherit"><strong>${activityEsc(c.client)}</strong><span style="display:block;font-size:11px;color:var(--ios-muted)">${activityEsc(c.ic||'')}</span></button>`).join(''):'<div style="padding:12px;color:var(--ios-muted)">No matching client</div>'):'';results.style.display=q?'block':'none'}
+}
+function activityChooseHistorySearchClient(key){
+ window.__activityClientFilter=key;
+ const row=activityClientRows().find(c=>c.key===key),input=document.getElementById('activityHistorySearch'),results=document.getElementById('activityHistorySearchResults'),select=document.getElementById('activityHistoryClientSelect');
+ if(input&&row)input.value=row.client;
+ if(select)select.value=key;
+ if(results)results.style.display='none';
+ activityRender();
+}
 function activityChooseClient(key){window.__activityClientFilter=key;activityRender()}
 function activityQuickLog(type,date){const form=document.getElementById('activityDetailForm');if(!form)return;form.elements.type.value=type;form.elements.date.value=date||activityDate();form.scrollIntoView({behavior:'smooth',block:'center'});form.elements.clientKey.focus();toast('Select a client to continue')}
 function activityResultChanged(value){/* kept for compatibility with older inline handlers */}
@@ -2068,6 +2084,8 @@ function saveDetailedActivity(e){
   const record={id:'act_'+Date.now()+'_'+Math.random().toString(36).slice(2,7),kind:'detail',date,clientKey,clientId:client.ic||'',_clientId:client._clientId||'',clientName:client.client||'Linked client',caseId:caseObj?String(caseObj.id):'',pipelineName:caseObj?(caseObj.product||caseObj.type||'New business'):'',policyId:policy?String(policy.id):'',policyName:policy?(policy.product||policy.type||policy.policyNo||'Policy'):'',type,result,appointmentDate,notes:String(fd.get('notes')||'').trim(),nextAction,dueDate,blocker:'',pipelineStatusBefore:oldStage,pipelineStatusAfter:caseObj?(nextStage||oldStage):'',time:new Date().toLocaleTimeString('en-MY',{hour:'2-digit',minute:'2-digit',hour12:false})};
   // First durable write: activity must survive any later ledger/cloud error.
   const st=activityStore();st.logs.push(record);saveActivityStore(st);saved=true;
+   // Queue the durable Activity immediately; later pipeline/Next Action work may fail.
+   if(window.cloudReady)window.cloudScheduleSync?.();
   try{
    if(nextStage&&caseObj&&nextStage!==oldStage){caseObj.status=nextStage;try{behaviourRecordTransition(oldStage,nextStage,caseObj,behaviourDate(new Date(date+'T00:00:00')))}catch(err){console.warn('Pipeline behaviour log skipped',err)}}
    if(appointmentDate&&caseObj)caseObj.appointmentDate=appointmentDate;
@@ -2095,10 +2113,13 @@ function clearNextActionDate(btn){const wrap=btn.closest('label')||btn.parentEle
 function editActivityLog(id){
  const st=activityStore(),x=st.logs.find(v=>String(v.id)===String(id));if(!x){toast('Activity record not found');return;}
  const esc=activityEsc;
+ const linkedCase=(db.cases||[]).find(c=>String(c.id)===String(x.caseId||''));
+ const pipelineStageOptions=['Standby','To Approach','To Meet Up','To Follow Up','To Submit','To Approve'];
  const body=`<form id="editActivityLogForm" onsubmit="saveEditedActivity(event,'${esc(id)}')"><div class="activityFormGrid">
  <label>Activity Date<input name="date" type="date" value="${esc(x.date||activityDate())}" required></label>
  <label>Activity Type<select name="type">${ACTIVITY_TYPES.map(v=>`<option ${x.type===v?'selected':''}>${activityEsc(v)}</option>`).join('')}</select></label>
  <label>Contact Result<select name="result">${ACTIVITY_RESULTS.map(v=>`<option ${x.result===v?'selected':''}>${activityEsc(v)}</option>`).join('')}</select></label>
+ ${linkedCase?`<label>Pipeline Status<select name="pipelineStatus">${pipelineStageOptions.map(v=>`<option value="${activityEsc(v)}" ${normalizeStatus(linkedCase.status)===v?'selected':''}>${activityEsc(v)}</option>`).join('')}</select></label>`:''}
  <label>Appointment Date<input name="appointmentDate" type="date" value="${esc(x.appointmentDate||'')}"></label>
  <label class="activityFull">Notes<textarea name="notes" rows="3">${esc(x.notes||'')}</textarea></label>
  <label>Next Action<input name="nextAction" value="${esc(x.nextAction||'')}"></label><label>Next Action Due Date<input name="dueDate" type="date" value="${esc(x.dueDate||'')}"><button type="button" class="textButton" onclick="clearNextActionDate(this)">↺ Reset date</button></label>
@@ -2111,6 +2132,8 @@ function saveEditedActivity(e,id){
  const oldCaseId=String(x.caseId||'');
  Object.assign(x,{date:String(fd.get('date')||x.date),type:String(fd.get('type')||x.type),result:String(fd.get('result')||x.result),appointmentDate:String(fd.get('appointmentDate')||''),notes:String(fd.get('notes')||'').trim(),nextAction:String(fd.get('nextAction')||'').trim(),dueDate:String(fd.get('dueDate')||''),blocker:String(fd.get('blocker')||'').trim()});
  const linked=(db.cases||[]).find(c=>String(c.id)===oldCaseId);
+ const requestedStage=String(fd.get('pipelineStatus')||'');
+ if(linked&&requestedStage&&normalizeStatus(linked.status)!==requestedStage){const previous=normalizeStatus(linked.status);linked.status=requestedStage;try{behaviourRecordTransition(previous,requestedStage,linked,behaviourDate(new Date(String(fd.get('date')||x.date)+'T00:00:00')))}catch(err){console.warn('Activity status transition log skipped',err)}x.pipelineStatusBefore=previous;x.pipelineStatusAfter=requestedStage;}
  if(linked){const related=st.logs.filter(v=>String(v.caseId||'')===oldCaseId);const dates=related.filter(v=>v.appointmentDate).map(v=>v.appointmentDate).sort();linked.appointmentDate=dates.slice(-1)[0]||'';const dueDates=related.filter(v=>v.dueDate).map(v=>v.dueDate).sort();linked.nextActionDueDate=dueDates.length?dueDates.sort().slice(-1)[0]:'';const latestAction=related.slice().sort((a,b)=>String(b.date||'').localeCompare(String(a.date||''))).find(v=>v.nextAction);if(latestAction)linked.nextAction=latestAction.nextAction;linked.lastActivityDate=x.date;}
  saveActivityStore(st);
  // Reconcile after edits. Only the chronologically newest Activity controls
@@ -3888,7 +3911,7 @@ function homeNextActionDue(){
    window.iosPipeStage=activeStage;
    let rows=db.cases.filter(c=>c.kind!=='Existing Policy' && pipelineStatuses.includes(normalizeStatus(c.status)) && (activeStage==='All'||normalizeStatus(c.status)===activeStage));
    rows=rows.slice().sort((a,b)=>String(b.inforce||b.createdAt||'').localeCompare(String(a.inforce||a.createdAt||'')));
-   document.getElementById('pipeline').innerHTML=`<div class="pipelineHeader"><div class="pageTitle">Pipeline</div><div class="small" style="margin-top:5px">Keep every opportunity moving.</div></div><div class="segScroll">${stages.map(s=>`<button class="${s===activeStage?'active':''}" onclick="window.iosPipeStage='${s}';render()">${s}${s==='All'?' '+rows.length:' '+db.cases.filter(c=>c.kind!=='Existing Policy'&&normalizeStatus(c.status)===s).length}</button>`).join('')}</div><div class="pipeSearch"><span>⌕</span><input placeholder="Search client name, product..." oninput="window.iosPipeQ=this.value;render()"><button class="filterBtn" onclick="openClientFilter()">☷</button></div><div class="list">${rows.filter(c=>{let q=(window.iosPipeQ||'').toLowerCase();return !q||String(c.client||'').toLowerCase().includes(q)||String(c.product||c.type||'').toLowerCase().includes(q)}).map(c=>`<div class="card leadRow stage-${pipelineStageClass(c.status)}" onclick="editCase('${c.id}')"><div class="avatar">${initials(c.client)}</div><div class="leadMain"><div class="leadName">${c.client||'-'}</div><div class="leadProduct">${c.product||c.type||'-'} · ${money(tpc(c))} TPC</div></div><div class="leadRight"><div class="leadStatus">${normalizeStatus(c.status)}</div><div class="leadTime">${c.appointmentDate?dateStr(c.appointmentDate):'No appointment'}</div></div></div>`).join('')||'<div class="empty">No pipeline records.</div>'}</div>`;
+   document.getElementById('pipeline').innerHTML=`<div class="pipelineHeader"><div class="pageTitle">Pipeline</div><div class="small" style="margin-top:5px">Keep every opportunity moving.</div></div><div class="segScroll">${stages.map(s=>{const stageRows=db.cases.filter(c=>c.kind!=='Existing Policy'&&pipelineStatuses.includes(normalizeStatus(c.status))&&(s==='All'||normalizeStatus(c.status)===s));const stageTPC=stageRows.reduce((sum,c)=>sum+(Number(c.tpc)||0),0);return `<button class="${s===activeStage?'active':''}" onclick="window.iosPipeStage='${s}';render()">${s} · ${stageRows.length} · ${money(stageTPC)} TPC</button>`}).join('')}</div><div class="pipeSearch"><span>⌕</span><input placeholder="Search client name, product..." oninput="window.iosPipeQ=this.value;clearTimeout(window.__iosPipeSearchTimer);window.__iosPipeSearchTimer=setTimeout(()=>render(),160)"><button class="filterBtn" onclick="openClientFilter()">☷</button></div><div class="list">${rows.filter(c=>{let q=(window.iosPipeQ||'').toLowerCase();return !q||[c.client,c.ic,c.product,c.type,...(Array.isArray(c.aliases)?c.aliases:[])].some(v=>String(v||'').toLowerCase().includes(q))}).map(c=>`<div class="card leadRow stage-${pipelineStageClass(c.status)}" onclick="editCase('${c.id}')"><div class="avatar">${initials(c.client)}</div><div class="leadMain"><div class="leadName">${c.client||'-'}</div><div class="leadProduct">${c.product||c.type||'-'} · ${money(tpc(c))} TPC</div></div><div class="leadRight"><div class="leadStatus">${normalizeStatus(c.status)}</div><div class="leadTime">${c.appointmentDate?dateStr(c.appointmentDate):'No appointment'}</div></div></div>`).join('')||'<div class="empty">No pipeline records.</div>'}</div>`;
  }
  function iosPortfolio(){
    const active=activePolicies();
@@ -4725,6 +4748,12 @@ html,body{width:100%!important;max-width:100%!important;overflow-x:hidden!import
     pendingActivitySnapshot=cloneForSync(activityStore());
     queueCloudSyncDrain(650);
   };
+  // Retry a retained failed snapshot when the device regains network access.
+  window.addEventListener('online',function(){
+    if(!window.cloudReady||!cloudUser||!cloudSyncPending)return;
+    if(!pendingActivitySnapshot)pendingActivitySnapshot=cloneForSync(activityStore());
+    queueCloudSyncDrain(500);
+  });
   window.cloudManualSync=async function(){
     const button=document.getElementById('manualCloudSyncBtn');
     if(manualSyncRunning)return;
@@ -4850,7 +4879,10 @@ html,body{width:100%!important;max-width:100%!important;overflow-x:hidden!import
       const hadLocalAliases=Array.isArray(db.clientAliases)&&db.clientAliases.length>0;
       const cloudHasActivities=(data.settings||[]).some(x=>x.setting_key==='dailyActivities');
       const cloudHasAliases=(data.aliases||[]).length>0;
-      cloudToLocal(data);
+      // Never apply a fetched snapshot over edits that are still waiting to reach Cloud.
+      const hasPendingLocalChanges=cloudSyncPending||!!pendingActivitySnapshot;
+      if(!hasPendingLocalChanges)cloudToLocal(data);
+      else cloudSyncStatus('Local changes pending sync…','sync');
       // If Cloud has no Motion rows but this device has recoverable records,
       // preserve them locally and upload them instead of silently erasing them.
       if((data.motions||[]).length===0&&hadLocalMotions) await upsertPolicyMotions();
@@ -4874,7 +4906,8 @@ html,body{width:100%!important;max-width:100%!important;overflow-x:hidden!import
   }
   let rtTimer=null;
   function cloudRealtimeChanged(){
-    if(cloudSyncing||cloudLoading)return;
+    // Defer remote refresh while local edits are queued; applying it could erase them.
+    if(cloudSyncing||cloudLoading||cloudSyncPending||pendingActivitySnapshot)return;
     clearTimeout(rtTimer);rtTimer=setTimeout(async()=>{try{await fetchAndApply();cloudSyncStatus('Synced','')}catch(e){console.error(e)}},500);
   }
   async function afterLogin(session){
