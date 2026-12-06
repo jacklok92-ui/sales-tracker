@@ -4086,6 +4086,10 @@ function homeNextActionDue(){
      const weeklyActivity={}; logs.forEach(x=>{const d=new Date(String(x.date||'').slice(0,10)+'T12:00:00');if(!Number.isNaN(d.getTime())){const week=Math.ceil((d.getDate()+new Date(d.getFullYear(),d.getMonth(),1).getDay())/7);const key='Week '+week;weeklyActivity[key]=(weeklyActivity[key]||0)+num(x.quantity||1);}});
      const busiestWeek=Object.entries(weeklyActivity).sort((a,b)=>b[1]-a[1])[0]||null;
      const quietDays=Math.max(0,monthLast-activeDayCount);
+     const meetingKeys=Object.keys(activityCounts).filter(k=>/meet|appointment|consult/i.test(k));
+     const submissionKeys=Object.keys(activityCounts).filter(k=>/submit|proposal/i.test(k));
+     const meetingTotal=meetingKeys.reduce((a,k)=>a+num(activityCounts[k]),0);
+     const submissionTotal=submissionKeys.reduce((a,k)=>a+num(activityCounts[k]),0);
      const coachingFindings=[];
      if(activityTotal===0) coachingFindings.push('本月没有可读取的活动记录，因此无法判断执行量；请先确认 Daily Activity 是否完整同步。');
      else {
@@ -4097,10 +4101,6 @@ function homeNextActionDue(){
        if(!coachingFindings.length) coachingFindings.push(`本月有 ${activeDayCount} 天记录活动，平均每个有记录日 ${avgActivityPerActiveDay.toFixed(1)} 次。下月继续维持记录纪律，并追踪每个客户从 Approach 到 Inforce 的阶段变化，才能判断活动是否转化为业绩。`);
      }
 
-     const meetingKeys=Object.keys(activityCounts).filter(k=>/meet|appointment|consult/i.test(k));
-     const submissionKeys=Object.keys(activityCounts).filter(k=>/submit|proposal/i.test(k));
-     const meetingTotal=meetingKeys.reduce((a,k)=>a+num(activityCounts[k]),0);
-     const submissionTotal=submissionKeys.reduce((a,k)=>a+num(activityCounts[k]),0);
      const conversionRate=funnelCounts['To Approach']+funnelCounts['To Meet Up']+funnelCounts['To Follow Up']+funnelCounts['To Submit']>0?funnelCounts['To Approve']/(funnelCounts['To Approach']+funnelCounts['To Meet Up']+funnelCounts['To Follow Up']+funnelCounts['To Submit']+funnelCounts['To Approve']):0;
      const riskCases=[]; // No dated status history is available to reconstruct month-end risk status safely.
      const riskTPC=riskCases.reduce((a,c)=>a+getTPC(c),0);
