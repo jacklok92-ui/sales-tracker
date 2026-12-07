@@ -2537,7 +2537,7 @@ async function renderProspectEngine(){
   const nurture=(cycles||[]).filter(x=>(x.management_status||'active_follow_up')==='nurture'&&x.status==='active');
   const dormant=(cycles||[]).filter(x=>(x.management_status||x.status)==='dormant'||x.status==='dormant');
   const recent=(interactions||[]).slice(0,12);
-  root.innerHTML=`${salesIntelligenceAnalytics(cycles||[],interactions||[])}<div class="activityHero"><div class="activityHeroTop"><div><div class="eyebrow">CLIENT RELATIONSHIP · LIFECYCLE</div><h1>Sales Intelligence</h1><p>Client lifecycle, follow-up discipline and prospect reactivation. Nurture prospects never become Dormant automatically.</p></div><div class="activityHeroIcon">🔄</div></div><div class="activityQuickStats"><div class="activityQuickStat"><b>${active.length}</b><span>ACTIVE FOLLOW-UP</span></div><div class="activityQuickStat"><b>${nurture.length}</b><span>NURTURE</span></div><div class="activityQuickStat"><b>${dormant.length}</b><span>DORMANT</span></div></div></div>
+  root.innerHTML=`<div class="activityHero"><div class="activityHeroTop"><div><div class="eyebrow">CLIENT RELATIONSHIP · LIFECYCLE</div><h1>Sales Intelligence</h1><p>Client lifecycle, follow-up discipline and prospect reactivation. Nurture prospects never become Dormant automatically.</p></div><div class="activityHeroIcon">🔄</div></div><div class="activityQuickStats"><div class="activityQuickStat"><b>${active.length}</b><span>ACTIVE FOLLOW-UP</span></div><div class="activityQuickStat"><b>${nurture.length}</b><span>NURTURE</span></div><div class="activityQuickStat"><b>${dormant.length}</b><span>DORMANT</span></div></div></div>
   <div class="activityPanel"><h2>Engagement Cycles</h2>${(cycles||[]).length?(cycles||[]).map(c=>`<div class="activityLogItem"><div class="activityLogTop"><b>${activityEsc(clientName(c.client_id))} · Cycle ${c.cycle_number}</b><span class="small">${activityEsc(prospectStatusLabel(c))}</span></div><div class="small muted">Started ${activityEsc(c.start_date||'—')} · Last attempt ${activityEsc(c.last_contact_attempt_at?new Date(c.last_contact_attempt_at).toLocaleDateString('en-MY'):'Not recorded')} · Last meaningful ${activityEsc(c.last_meaningful_contact_at?new Date(c.last_meaningful_contact_at).toLocaleDateString('en-MY'):'Not recorded')}</div><div class="activityFormGrid" style="margin-top:10px"><label>Management Status<select id="prospectStatus_${c.id}"><option value="active_follow_up" ${(c.management_status||'active_follow_up')==='active_follow_up'?'selected':''}>Active Follow-up</option><option value="nurture" ${c.management_status==='nurture'?'selected':''}>Nurture / Standby</option><option value="dormant" ${(c.management_status==='dormant'||c.status==='dormant')?'selected':''}>Dormant</option></select></label><label>Next Action Due<input id="prospectDue_${c.id}" type="date" value="${activityEsc(c.next_action_due||'')}"></label><label class="activityFull">Next Action<input id="prospectAction_${c.id}" value="${activityEsc(c.next_action_type||'')}" placeholder="e.g. Follow up, send proposal, check in"></label><div class="activityFull"><button class="secondary" type="button" onclick="setProspectManagement('${c.id}')">Save Management Status</button></div></div>${c.previous_cycle_id?'<div class="small">Reactivated from previous cycle</div>':''}</div>`).join(''):'<div class="activityEmpty">No engagement cycles yet. Record the first prospect interaction to start one.</div>'}</div>
   <div class="activityPanel"><h2>Recent Prospect Interactions</h2>${recent.length?recent.map(x=>`<div class="activityLogItem"><div class="activityLogTop"><b>${activityEsc(clientName(x.client_id))} · ${activityEsc(x.interaction_type||'Interaction')}</b><span class="small">${x.is_meaningful?'Meaningful':x.is_two_way?'Two-way':'One-way / unconfirmed'}</span></div><div class="small muted">${activityEsc(new Date(x.interaction_date).toLocaleString('en-MY'))} · ${activityEsc(x.channel)} · ${activityEsc(x.outcome)}</div>${x.notes?`<div class="small">${activityEsc(x.notes)}</div>`:''}</div>`).join(''):'<div class="activityEmpty">No interactions recorded yet.</div>'}</div>`;
  }catch(e){console.error('Prospect Engine load failed',e);root.innerHTML=`<div class="card"><h2>Prospect Reactivation Engine</h2><p>Could not load records: ${activityEsc(e.message||'Unknown error')}</p><button class="secondary" onclick="renderProspectEngine()">Retry</button></div>`;}
@@ -4438,6 +4438,103 @@ function homeNextActionDue(){
      const caseRows=(rows,empty)=>rows.map(c=>`<tr><td>${safe(c.client||'—')}</td><td>${safe(c.product||c.type||'—')}</td><td>${safe(getStatus(c))}</td><td>${money(getTPC(c))}</td></tr>`).join('')||`<tr><td colspan="4">${empty}</td></tr>`;
      const periodTPC=periodTrackingRows.reduce((s,c)=>s+getTPC(c),0), pipelineTPC=pipeline.reduce((s,c)=>s+getTPC(c),0);
      const activePolicies=currentInforce;
+
+     // Sales acquisition + client conversion analytics.
+     // Cohort denominator: distinct clients with a formal Approach / Follow Up / Appointment
+     // dated inside the selected reporting period. Build Rapport / Standby is intentionally excluded.
+     const reportClientKey=row=>{
+       try{
+         const k=typeof activityClientKey==='function'?activityClientKey(row):'';
+         if(k)return String(k).trim().toLowerCase();
+       }catch(e){}
+       const ic=String(row?.clientId||row?.ic||'').trim().toLowerCase().replace(/[\s-]/g,'');
+       if(ic)return 'ic:'+ic;
+       const name=String(row?.clientName||row?.client||'').trim().toLowerCase().replace(/\s+/g,' ');
+       return name?'name:'+name:'';
+     };
+     const originForClient=row=>{
+       const key=reportClientKey(row);
+       const master=clients.find(c=>reportClientKey(c)===key)||
+         clients.find(c=>String(c.ic||'').trim().toLowerCase().replace(/[\s-]/g,'')===String(row?.clientId||row?.ic||'').trim().toLowerCase().replace(/[\s-]/g,''));
+       const raw=String(master?.clientOrigin||master?.client_origin||row?.clientOrigin||'unclassified').toLowerCase();
+       return raw==='new_prospect'?'New Name':raw==='existing_contact'?'Existing Prospect':raw==='existing_client'?'Existing Client':'Unclassified';
+     };
+     const approachTypes=new Set(['Approach','Follow Up','Appointment']);
+     const approachLogs=(store.logs||[]).filter(x=>dateInRange(x.date)&&approachTypes.has(String(x.type||''))&&x.type!=='Policy Servicing');
+     const cohortFirstDate=new Map();
+     approachLogs.forEach(x=>{
+       const key=reportClientKey(x);if(!key)return;
+       const d=String(x.date||'').slice(0,10);
+       if(!cohortFirstDate.has(key)||d<cohortFirstDate.get(key))cohortFirstDate.set(key,d);
+     });
+     const cohortRows=[...cohortFirstDate.entries()].map(([key,firstDate])=>{
+       const sample=approachLogs.find(x=>reportClientKey(x)===key)||{};
+       return {key,firstDate,source:originForClient(sample),sample};
+     });
+     const meaningfulResults=new Set(['Interested','Not interested','Rappo +','Get Referral']);
+     const hasCohortEvent=(row,predicate)=> (store.logs||[]).some(x=>{
+       const key=reportClientKey(x),d=String(x.date||'').slice(0,10);
+       return key===row.key && d>=row.firstDate && d<=today && predicate(x);
+     });
+     const meaningfulCount=cohortRows.filter(r=>hasCohortEvent(r,x=>meaningfulResults.has(String(x.result||'')))).length;
+     const heldMeetingCount=cohortRows.filter(r=>hasCohortEvent(r,x=>{
+       const result=String(x.result||'').toLowerCase(),notes=String(x.notes||'').toLowerCase();
+       return x.type==='Appointment' && (/(appointment|meeting)\s*(held|conducted|completed)/.test(result)||/(appointment|meeting)\s*(held|conducted|completed)/.test(notes));
+     })).length;
+     const submittedCount=cohortRows.filter(r=>hasCohortEvent(r,x=>x.result==='Submitted'||normalizeStatus(x.pipelineStatusAfter)==='To Approve')).length;
+     const proposalCount=cohortRows.filter(r=>hasCohortEvent(r,x=>/proposal|application/.test([x.type,x.nextAction,x.pipelineName].join(' ').toLowerCase()))).length;
+     const convertedDateByClient=new Map();
+     allCases.filter(c=>c.inforce&&String(c.inforce).slice(0,10)<=today&&
+       (typeof isHistoricalPolicyStatus==='function'?isHistoricalPolicyStatus(c.status):['Inforce','ROP','ROP Revoke','Lapse','Revival','Cancellation','Surrender','Ceased'].includes(String(c.status||''))))
+       .forEach(c=>{
+         const key=reportClientKey(c);if(!key)return;
+         const d=String(c.inforce).slice(0,10);
+         const prev=convertedDateByClient.get(key);
+         if(!prev||d<prev)convertedDateByClient.set(key,d);
+       });
+     const convertedKeys=new Set(cohortRows.filter(r=>{
+       const d=convertedDateByClient.get(r.key);
+       return !!d && d>=r.firstDate;
+     }).map(r=>r.key));
+     const cohortCount=cohortRows.length;
+     const prospectPoolKeys=new Set(clients.filter(c=>{
+       const first=String(c.firstSeenAt||c.first_seen_at||'').slice(0,10);
+       return first&&first>=periodStart&&first<=periodEnd;
+     }).map(reportClientKey).filter(Boolean));
+     cohortRows.forEach(r=>prospectPoolKeys.add(r.key));
+     const totalProspects=prospectPoolKeys.size;
+     const cohortMeaningful=meaningfulCount;
+     const cohortHeld=heldMeetingCount;
+     const cohortProposal=proposalCount;
+     const cohortSubmitted=submittedCount;
+     const cohortConverted=convertedKeys.size;
+     const rate=(a,b)=>b?Math.round(a/b*1000)/10:0;
+     const sourceOrder=['New Name','Existing Prospect','Existing Client','Unclassified'];
+     const sourceStats=sourceOrder.map(source=>{
+       const rows=cohortRows.filter(r=>r.source===source);
+       const conv=rows.filter(r=>convertedKeys.has(r.key)).length;
+       const sourcePolicies=allCases.filter(c=>{
+         const key=reportClientKey(c),cohort=rows.find(r=>r.key===key),d=String(c.inforce||'').slice(0,10);
+         return !!cohort&&convertedKeys.has(key)&&d>=cohort.firstDate&&d<=today&&
+           (typeof isHistoricalPolicyStatus==='function'?isHistoricalPolicyStatus(c.status):isInforce(c));
+       });
+       return {source,prospects:rows.length,inforce:conv,conversion:rate(conv,rows.length),
+         cases:sourcePolicies.length,tpc:sourcePolicies.reduce((sum,c)=>sum+getTPC(c),0)};
+     });
+     const sourceRows=sourceStats.filter(x=>x.prospects||x.inforce).map(x=>`<tr><td>${safe(x.source)}</td><td>${x.prospects}</td><td>${x.inforce}</td><td>${x.conversion.toFixed(1)}%</td><td>${x.cases}</td><td>${money(x.tpc)}</td></tr>`).join('')||'<tr><td colspan="6">No classified acquisition records in this cohort.</td></tr>';
+     const funnelStages=[
+       {label:'Client Records First Seen in CRM',value:totalProspects,desc:'Distinct clients first seen in CRM or formally approached during the selected period'},
+       {label:'Unique Approached Prospects',value:cohortCount,desc:'Distinct clients with Approach / Follow Up / Appointment in the selected period'},
+       {label:'Meaningful Contact',value:cohortMeaningful,desc:'At least one meaningful two-way result'},
+       {label:'Appointment Held',value:cohortHeld,desc:'Only explicitly recorded held / conducted / completed appointments'},
+       {label:'Proposal Activity',value:cohortProposal,desc:'At least one Proposal / Application activity'},
+       {label:'Submitted',value:cohortSubmitted,desc:'At least one Submitted result or To Approve transition'},
+       {label:'Inforce',value:cohortConverted,desc:'At least one policy with Inforce Date on/after first formal approach'}
+     ];
+     const funnelHTML=funnelStages.map((x,i)=>`<div class="barRow"><div class="barLabel"><span>${safe(x.label)}</span><b>${x.value}</b></div><div class="track"><div class="fill teal" style="width:${Math.max(0,Math.min(100,x.value/Math.max(1,totalProspects,cohortCount)*100))}%"></div></div><small class="muted">${safe(x.desc)}</small></div>`).join('');
+     const pushedSourceRows=sourceStats.map(x=>`<tr><td>${safe(x.source)}</td><td>${x.prospects}</td><td>${x.inforce}</td><td>${x.conversion.toFixed(1)}%</td></tr>`).join('');
+     const cohortPeriodLabel=`${periodStart} — ${periodEnd}`;
+     const dataQualityNote=`Prospect pool includes clients first seen in CRM during the period plus formally approached clients; imported historical records may reflect import date rather than original relationship date. The cohort uses unique client identities, not activity counts. Standby / Build Rapport is excluded. Existing policies dated before the first formal approach are not counted as conversions. Appointment Book / Rescheduled is not treated as Appointment Held. Unclassified client origin is kept separate.`;
      const overdueCases=pipeline.filter(c=>{const due=c.nextActionDueDate||c.dueDate;return due&&String(due).slice(0,10)<today;});
      const monthNames=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
      const trendIsDaily=reportType==='monthly'||reportType==='mtd';
@@ -4450,7 +4547,7 @@ function homeNextActionDue(){
      const monthBars=trendBuckets.map(m=>`<div class="monthCol"><div class="monthVal">${m.value?money(m.value):'—'}</div><div class="monthBarWrap"><div class="monthBar" style="height:${Math.max(m.value?3:0,m.value/maxMonth*100)}%"></div></div><div class="monthLabel">${m.label}</div></div>`).join('');
      const bars=(obj,max,color)=>Object.entries(obj).sort((a,b)=>b[1]-a[1]).slice(0,8).map(([label,val])=>`<div class="barRow"><div class="barLabel"><span>${safe(label)}</span><b>${safe(val)}</b></div><div class="track"><div class="fill ${color}" style="width:${Math.max(2,num(val)/max*100)}%"></div></div></div>`).join('')||'<p class="muted">No records available for this period.</p>';
      const metric=(label,value,sub)=>`<div class="metric"><span>${safe(label)}</span><b>${safe(value)}</b><small>${safe(sub)}</small></div>`;
-     const page=(n,title,subtitle,content)=>`<section class="page"><div class="pageTop"><span>CRM SALES TRACKER</span><span>${safe(periodCaption)}</span></div><div class="pageNum">${n} / 16</div><h2>${title}</h2><p class="subtitle">${subtitle}</p>${content}<div class="pageFoot">PRIVATE · Prepared ${safe(dateLabel)} <span>${n}</span></div></section>`;
+     const page=(n,title,subtitle,content)=>`<section class="page"><div class="pageTop"><span>CRM SALES TRACKER</span><span>${safe(periodCaption)}</span></div><div class="pageNum">${n} / 17</div><h2>${title}</h2><p class="subtitle">${subtitle}</p>${content}<div class="pageFoot">PRIVATE · Prepared ${safe(dateLabel)} <span>${n}</span></div></section>`;
 
      // Seven practical business-analysis modules, calculated from the CRM records available at report time.
      const totalCaseCount=allCases.length;
@@ -4535,6 +4632,8 @@ function homeNextActionDue(){
      ${page(14,'Client & Portfolio Analysis','Portfolio indicators based on current policy and client records available in this CRM.',`<div class="metrics">${metric('CLIENT DIRECTORY',clients.length,'All client records in CRM')}${metric('CLIENTS WITH INFORCE POLICIES',inforceClientCount,'Unique clients with at least one current Inforce / Active policy; counted once per client')}${metric('CURRENT INFORCE POLICIES',currentInforce.length,'Current Inforce / Active policy records')}${metric('PIPELINE CLIENTS',new Set(pipeline.map(c=>String(c.client||'').trim()).filter(Boolean)).size,'Distinct client names represented in open pipeline')}</div><div class="panel"><h3>Current policy status distribution</h3>${analysisBars(policyStatusCounts,Math.max(1,...Object.values(policyStatusCounts)))}</div><div class="callout"><b>Portfolio note:</b> Clients with Inforce Policies counts unique clients with at least one current Inforce / Active policy, not the number of policies. A client with multiple Inforce policies is counted once. Client ID is preferred for matching, with IC and normalized name used only as fallbacks when an ID is unavailable.</div>`)}
      ${page(15,'Activity Productivity','Activity quantities recorded within the selected report period, based on logs available in this browser.',`<div class="metrics">${metric('TOTAL ACTIVITY QUANTITY',activityTotal,'Sum of recorded activity quantities')}${metric('MEETING / APPOINTMENT',meetingTotal,'Activity types whose labels include meeting or appointment')}${metric('PROPOSAL / SUBMISSION',submissionTotal,'Activity types whose labels include proposal or submit')}${metric('ACTIVITY LOG ENTRIES',logs.length,'Quick counter and client-linked log entries')}</div><div class="panel"><h3>Activity mix</h3>${analysisBars(activityCounts,Math.max(1,...Object.values(activityCounts)))}</div><div class="callout"><b>Productivity insight:</b> Compare meeting and proposal activity with Inforce production. This report does not infer conversion where the CRM does not link a specific activity to a specific policy outcome.</div>`)}
      ${page(16,'Business Risk & Opportunity','Current risk-status records and open cases that may require attention.',`<div class="metrics">${metric('RISK-STATUS RECORDS',riskCases.length,'Current records in Lapse, ROP, Cancellation, Surrender, Ceased or ROP Revoke')}${metric('HISTORICAL TPC IN RISK RECORDS',money(riskTPC),'Sum of the original stored TPC values on '+riskCases.length+' records currently in a risk status; this is not actual TPC loss or recoverable TPC')}${metric('OVERDUE FOLLOW-UPS',overdueCases.length,'Open cases with a past-due next-action date')}${metric('NO NEXT ACTION SET',noNextAction.length,'Open cases without a next action or recognized due date')}</div><div class="panel"><h3>To Approve · priority opportunity list (${potentialApprovedRows.length})</h3><p class="hint">Only cases whose current Pipeline Status is exactly To Approve. Combined TPC for the rows listed below: <b>${money(toApproveTPC)}</b>.</p><table class="smallTable"><thead><tr><th>CLIENT</th><th>PRODUCT</th><th>STATUS</th><th>TPC</th></tr></thead><tbody>${reportRows(potentialApprovedRows,'No To Approve cases.')}</tbody></table></div><div class="panel"><h3>How to read Risk-Status TPC</h3><p class="hint"><b>Historical TPC</b> is calculated by adding the stored TPC field from each case currently marked Lapse, ROP, Cancellation, Surrender, Ceased or ROP Revoke. It shows the TPC originally attached to those records. It does <b>not</b> mean TPC was deducted, lost, or can be recovered.</p><p class="hint"><b>Actual TPC Adjustment</b> is a separate figure and must come from verified policy-motion / production-ledger adjustment entries. This report does not infer an adjustment from a policy's current status.</p></div><div class="panel"><h3>Risk status distribution</h3>${analysisBars(riskCases.reduce((o,c)=>{const k=getStatus(c);o[k]=(o[k]||0)+1;return o},{}),Math.max(1,...Object.values(riskCases.reduce((o,c)=>{const k=getStatus(c);o[k]=(o[k]||0)+1;return o},{}))))}</div><div class="callout"><b>Action:</b> Review risk-status cases against actual policy records and prioritize overdue follow-ups. Do not treat stored historical TPC as current recoverable production.</div>`)}
+
+     ${page(17,'Sales Acquisition & Conversion',`Unique client cohort analysis for ${safe(cohortPeriodLabel)}.`,`<div class="metrics">${metric('UNIQUE APPROACHED PROSPECTS',cohortCount,'Distinct clients formally approached in this period')}${metric('CONVERTED TO INFORCE',cohortConverted,'Unique clients with a qualifying Inforce Date')}${metric('OVERALL CONVERSION RATE',rate(cohortConverted,cohortCount).toFixed(1)+'%','Inforce clients ÷ unique approached prospects')}${metric('MEANINGFUL CONTACT RATE',rate(cohortMeaningful,cohortCount).toFixed(1)+'%','Meaningful contacts ÷ unique approached prospects')}</div><div class="panel"><h3>Prospect Conversion Funnel</h3><p class="hint">All stages are unique clients from the selected approach cohort. A client is counted once per stage.</p>${funnelHTML}</div><div class="panel"><h3>Acquisition Source Conversion</h3><p class="hint">New Name = New Prospect · Existing Prospect = Existing Contact · Existing Client = Existing Client. Conversion is measured against the same source cohort.</p><table class="smallTable"><thead><tr><th>ACQUISITION SOURCE</th><th>PROSPECTS</th><th>INFORCE</th><th>CONVERSION</th></tr></thead><tbody>${pushedSourceRows}</tbody></table></div><div class="panel"><h3>Acquisition Source Contribution · Confirmed Production</h3><table class="smallTable"><thead><tr><th>SOURCE</th><th>PROSPECTS</th><th>INFORCE CLIENTS</th><th>CONVERSION</th><th>CASES</th><th>INFORCE TPC</th></tr></thead><tbody>${sourceRows}</tbody></table></div><div class="panel"><h3>Conversion Rate Definitions</h3><table class="smallTable"><tbody><tr><td>Approach Rate</td><td>${cohortCount} ÷ ${totalProspects}</td><td>${totalProspects?rate(cohortCount,totalProspects).toFixed(1)+'%':'Insufficient data'}</td></tr><tr><td>Meaningful Contact Rate</td><td>${cohortMeaningful} ÷ ${cohortCount}</td><td>${rate(cohortMeaningful,cohortCount).toFixed(1)}%</td></tr><tr><td>Appointment Held Rate</td><td>${cohortHeld} ÷ ${cohortCount}</td><td>${rate(cohortHeld,cohortCount).toFixed(1)}%</td></tr><tr><td>Conversion Rate</td><td>${cohortConverted} ÷ ${cohortCount}</td><td>${rate(cohortConverted,cohortCount).toFixed(1)}%</td></tr><tr><td>Contact-to-Inforce Rate</td><td>${cohortConverted} ÷ ${cohortMeaningful}</td><td>${rate(cohortConverted,cohortMeaningful).toFixed(1)}%</td></tr></tbody></table></div><div class="callout"><b>Data rules:</b> ${safe(dataQualityNote)} Historical monthly reports use the selected month’s approach cohort and count qualifying conversions recorded up to the report generation date, allowing the cohort time to mature. This is a cohort conversion measure, not same-month sales attribution.</div>`)}
      <div class="printControls"><button type="button" onclick="window.print()">Print / Save as PDF</button><p>On iPhone: tap Share or Print in the system sheet, then save to Files as PDF.</p></div></body></html>`;
      if(reportLanguage==='zh'){
        const translations={
@@ -4556,6 +4655,7 @@ function homeNextActionDue(){
          'Current risk-status records and open cases that may require attention.':'分析目前有风险状态的保单，以及需要跟进的未完成案件。',
          'REMAINING TPC TARGET':'剩余 TPC 目标','DAILY PACE REQUIRED':'每日所需进度','WEEKLY PACE REQUIRED':'每周所需进度','INTERIM MILESTONE':'阶段目标','AVERAGE TPC / CASE':'平均每件 TPC','MEDIAN TPC / CASE':'每件 TPC 中位数','HIGHEST CASE TPC':'最高单件 TPC','PERIOD CASE COUNT':'期间案件数量','OPEN PIPELINE':'未完成 Pipeline','TO APPROVE':'待批准','TO SUBMIT':'待提交','PIPELINE STAGE SHARE':'Pipeline 阶段占比','ESTIMATED MONTHLY COMMISSION':'预估每月佣金','INCOME CASES':'计算佣金案件','PERIOD PRODUCTION CASES':'期间生产案件','CLIENT DIRECTORY':'客户目录','CLIENTS WITH POLICY RECORDS':'有保单记录的客户','CLIENTS WITH INFORCE POLICIES':'拥有生效保单的客户','CURRENT INFORCE POLICIES':'目前生效保单','PIPELINE CLIENTS':'Pipeline 客户','TOTAL ACTIVITY QUANTITY':'活动总数量','MEETING / APPOINTMENT':'会面 / 预约','PROPOSAL / SUBMISSION':'建议书 / 提交','ACTIVITY LOG ENTRIES':'活动记录条数','RISK-STATUS RECORDS':'风险状态保单','TPC IN RISK-STATUS RECORDS':'风险状态保单 TPC','OVERDUE FOLLOW-UPS':'逾期跟进','NO NEXT ACTION SET':'未设定下一步行动',
          'Target integrity:':'目标数据说明：','Previously supplied remaining Inforce TPC target · deadline 24 Dec 2026':'之前提供的剩余 Inforce TPC 目标 · 截止 2026年12月24日','Required per calendar day through 24 Dec 2026':'截至 2026年12月24日所需每日进度','Seven-day equivalent at current pace':'按目前进度换算的七天目标','Previously supplied milestone by 30 Nov 2026':'之前提供的阶段目标 · 截止 2026年11月30日',
+         'Sales Acquisition & Conversion':'客户开发与销售转化','Unique client cohort analysis':'独立客户群组分析','UNIQUE APPROACHED PROSPECTS':'正式接触的独立客户','CONVERTED TO INFORCE':'成功转为生效保单的客户','OVERALL CONVERSION RATE':'整体转化率','MEANINGFUL CONTACT RATE':'有效双向接触率','Prospect Conversion Funnel':'客户转化漏斗','All stages are unique clients from the selected approach cohort. A client is counted once per stage.':'所有阶段均来自所选期间正式接触的独立客户群组。每位客户在每个阶段只计算一次。','Acquisition Source Conversion':'不同客户来源转化率','New Name = New Prospect · Existing Prospect = Existing Contact · Existing Client = Existing Client. Conversion is measured against the same source cohort.':'New Name = 新客户 · Existing Prospect = 既有潜在客户 · Existing Client = 现有客户。转化率以相同来源的客户群组计算。','Acquisition Source Contribution · Confirmed Production':'客户来源对实际业绩的贡献','Conversion Rate Definitions':'转化率定义','Approach Rate':'正式接触率','Meaningful Contact Rate':'有效接触率','Appointment Held Rate':'实际会面率','Conversion Rate':'销售转化率','Contact-to-Inforce Rate':'有效接触至生效率','Data rules:':'数据计算规则：','Unique client cohort analysis for':'独立客户群组分析期间：','Distinct clients formally approached in this period':'所选期间内正式接触的独立客户人数','Unique clients with a qualifying Inforce Date':'有符合条件生效日期的独立客户人数','Inforce clients ÷ unique approached prospects':'生效客户人数 ÷ 正式接触的独立客户人数','Meaningful contacts ÷ unique approached prospects':'有效接触客户人数 ÷ 正式接触的独立客户人数','ACQUISITION SOURCE':'客户来源','PROSPECTS':'开发客户','INFORCE CLIENTS':'生效客户','CONVERSION':'转化率','INFORCE TPC':'生效 TPC','No classified acquisition records in this cohort.':'此客户群组没有已分类的客户来源资料。','The cohort uses unique client identities, not activity counts. Standby / Build Rapport is excluded. Existing policies dated before the first formal approach are not counted as conversions. Appointment Book / Rescheduled is not treated as Appointment Held. Unclassified client origin is kept separate.':'客户群组按独立客户身份计算，不按活动次数计算。Standby / Build Rapport 不纳入。首次正式接触之前已生效的保单不算作本次转化。Appointment Book / Rescheduled 不视为已完成会面。未分类来源会独立列出。','Historical monthly reports use the selected month’s approach cohort and count qualifying conversions recorded up to the report generation date, allowing the cohort time to mature. This is a cohort conversion measure, not same-month sales attribution.':'历史月报以该月份正式接触的客户群组为分母，并统计截至报告生成日已记录的合格转化，让客户群组有时间完成转化。这是群组转化率，并非仅计算同月成交。',
          'Print / Save as PDF':'打印 / 储存为 PDF'
        });
        Object.keys(translations).sort((a,b)=>b.length-a.length).forEach(k=>{html=html.split(k).join(translations[k]);});
