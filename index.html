@@ -1813,8 +1813,19 @@ function findClientByIdentity(ref={}){
 function upsertClient(c){
  if(!String(c.client||'').trim()&&!String(c.ic||'').trim())return null;
  const prior=findClientByIdentity(c);
- if(prior){ensureClientIdentity(prior);if(c.client&&normalizeClientLabel(prior.client)!==normalizeClientLabel(c.client))addClientAlias(prior,prior.client);Object.assign(prior,c);return prior;}
- const created={...c};ensureClientIdentity(created);db.clients.push(created);return created;
+ const intelligencePatch={};
+ if(['new_prospect','existing_client','existing_contact','unclassified'].includes(String(c.clientOrigin||'')))intelligencePatch.clientOrigin=String(c.clientOrigin);
+ if(c.relationshipDate!==undefined)intelligencePatch.relationshipDate=String(c.relationshipDate||'');
+ if(['unknown','estimated','verified'].includes(String(c.relationshipDateStatus||'')))intelligencePatch.relationshipDateStatus=String(c.relationshipDateStatus);
+ if(prior){ensureClientIdentity(prior);if(c.client&&normalizeClientLabel(prior.client)!==normalizeClientLabel(c.client))addClientAlias(prior,prior.client);Object.assign(prior,c,intelligencePatch);return prior;}
+ const created={...c,...intelligencePatch};ensureClientIdentity(created);
+ // First Seen is captured only for a genuinely new local master-client record.
+ // Existing records discovered from old policies are intentionally left unknown.
+ created.firstSeenAt=created.firstSeenAt||new Date().toISOString();
+ created.relationshipDate=created.relationshipDate||'';
+ created.relationshipDateStatus=created.relationshipDateStatus||'unknown';
+ created.clientOrigin=created.clientOrigin||'unclassified';
+ db.clients.push(created);return created;
 }
 
 function save(){localStorage.setItem(KEY,JSON.stringify(db));refreshLocalBackupAfterSave();render();if(window.cloudReady)window.cloudScheduleSync?.()}
@@ -2055,18 +2066,33 @@ async function queueDailyActivityAsProspect(record,client,twoWay){
  const validUuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(uuid);
  if(!validUuid){updateSaved({prospectSyncStatus:'needs_client_link'});toast('Activity saved. Prospect link needs a verified Client ID.');return;}
  if(!window.cloudReady||!window.salesTrackerSupabase){updateSaved({prospectSyncStatus:'pending_cloud'});toast('Activity saved locally. Prospect link pending Cloud login.');return;}
- const twoWaySafe=!!twoWay&&record.result!=='No Response';
- const meaningfulResults=['Interested','Rappo +','Get Referral','Closed case'];
- const meaningful=twoWaySafe&&meaningfulResults.includes(String(record.result||''));
- const channel=/appointment|meet up/i.test(record.type)?'Meeting':'Other';
+ // Classification is deliberately conservative: only prospect-facing activities enter this engine.
+ const prospectTypes=['Approach','Follow Up','Appointment'];
+ if(!prospectTypes.includes(String(record.type||''))){updateSaved({prospectSyncStatus:'not_requested'});return;}
+ const outcome=String(record.result||'');
+ const noResponse=outcome==='No Response';
+ const twoWayResults=['Interested','Not interested','Rappo +','Get Referral','Follow Up needed','Appointment Book','Rescheduled'];
+ const meaningfulResults=['Interested','Not interested','Rappo +','Get Referral'];
+ const twoWaySafe=!noResponse&&twoWayResults.includes(outcome);
+ const meaningful=twoWaySafe&&meaningfulResults.includes(outcome);
+ const channel=record.type==='Appointment'?'Meeting':'Other';
  const {data,error}=await window.salesTrackerSupabase.rpc('record_prospect_interaction',{
   p_client_id:uuid,p_channel:channel,p_direction:'outbound',p_interaction_type:record.type,
-  p_outcome:record.result==='No Response'?'no_reply':twoWaySafe?'discussed':'unknown',
+  p_outcome:noResponse?'no_reply':twoWaySafe?outcome.toLowerCase().replace(/\s+/g,'_'):'unknown',
   p_is_two_way:twoWaySafe,p_is_meaningful:meaningful,p_notes:record.notes||'',
-  p_interaction_date:new Date((record.date||activityDate())+'T12:00:00+08:00').toISOString()
+  p_interaction_date:new Date((record.date||activityDate())+'T12:00:00+08:00').toISOString(),
+  p_source_activity_id:String(record.id)
  });
  if(error){updateSaved({prospectSyncStatus:'failed',prospectSyncError:error.message||'Sync failed'});toast('Activity saved; Prospect link failed and needs retry.');throw error;}
  updateSaved({prospectSyncStatus:'synced',prospectInteractionId:data?.interaction_id||'',prospectCycleId:data?.cycle_id||''});toast('Activity linked to Prospect Engagement');
+}
+async function retryPendingProspectActivities(){
+ if(!window.cloudReady||!window.salesTrackerSupabase)return;
+ const st=activityStore();let pending=st.logs.filter(x=>['pending','pending_cloud','failed'].includes(String(x.prospectSyncStatus||''))&&['Approach','Follow Up','Appointment'].includes(String(x.type||'')));
+ for(const record of pending){
+  const client=activityClientRows().find(c=>c.key===record.clientKey);
+  try{await queueDailyActivityAsProspect(record,client,!!record.prospectTwoWay)}catch(err){console.warn('Pending Prospect Activity retry failed',record.id,err);}
+ }
 }
 function saveDetailedActivity(e){
  e.preventDefault();
@@ -2085,8 +2111,8 @@ function saveDetailedActivity(e){
   const date=String(fd.get('date')||activityDate()),nextAction=String(fd.get('nextAction')||'').trim(),dueDate=String(fd.get('dueDate')||'').trim();
   // Prospect interactions are inferred from Activity Type + Contact Result; no extra checkboxes.
   const prospectActivityTypes=['Approach','Follow Up','Appointment'];
-  const trackProspect=prospectActivityTypes.includes(type);
-  const prospectTwoWay=!!result&&result!=='No Response';
+  const trackProspect=prospectActivityTypes.includes(type)&&type!=='Policy Servicing';
+  const prospectTwoWay=!!result&&result!=='No Response'&&['Interested','Not interested','Rappo +','Get Referral','Follow Up needed','Appointment Book','Rescheduled'].includes(result);
   const record={id:'act_'+Date.now()+'_'+Math.random().toString(36).slice(2,7),kind:'detail',date,clientKey,clientId:client.ic||'',_clientId:client._clientId||'',clientName:client.client||'Linked client',caseId:caseObj?String(caseObj.id):'',pipelineName:caseObj?(caseObj.product||caseObj.type||'New business'):'',policyId:policy?String(policy.id):'',policyName:policy?(policy.product||policy.type||policy.policyNo||'Policy'):'',type,result,appointmentDate,notes:String(fd.get('notes')||'').trim(),nextAction,dueDate,blocker:'',pipelineStatusBefore:oldStage,pipelineStatusAfter:caseObj?(nextStage||oldStage):'',prospectTrackRequested:trackProspect,prospectTwoWay,prospectSyncStatus:trackProspect?'pending':'not_requested',time:new Date().toLocaleTimeString('en-MY',{hour:'2-digit',minute:'2-digit',hour12:false})};
   // First durable write: activity must survive any later ledger/cloud error.
   const st=activityStore();st.logs.push(record);saveActivityStore(st);saved=true;
@@ -2266,10 +2292,235 @@ async function setProspectManagement(cycleId){
  delete patch.version;
  const {error}=await sb.from('engagement_cycles').update(patch).eq('id',cycleId);if(error){alert('Could not update Prospect status: '+error.message);return;}toast('Prospect status updated');await renderProspectEngine();
 }
+
+function salesIntelligenceAnalytics(cycles,interactions){
+ const now=new Date(),currentYear=now.getFullYear();
+ const year=Number(window.__siYear||currentYear);
+ const periodLogs=(activityStore().logs||[]).filter(x=>String(x.date||'').startsWith(String(year))&&x.type!=='Policy Servicing');
+ const periodInteractions=(interactions||[]).filter(x=>String(x.interaction_date||'').slice(0,4)===String(year));
+ const clients=activityClientRows();
+ const clientCount=clients.length;
+ const linkedLogs=periodLogs.filter(x=>x.clientKey||x._clientId||x.clientId).length;
+ const coverage=periodLogs.length?Math.round(linkedLogs/periodLogs.length*100):0;
+ const origins=(db.clients||[]).reduce((a,c)=>{const k=c.clientOrigin||c.client_origin||'unclassified';a[k]=(a[k]||0)+1;return a},{});
+ const newProspects=origins.new_prospect||0,existingClients=origins.existing_client||0,existingContacts=origins.existing_contact||0,unclassified=origins.unclassified||origins.unknown||0;
+ const unique=(rows,keyFn)=>new Set(rows.map(keyFn).filter(Boolean)).size;
+ const clientKeyForLog=x=>String(x.clientKey||x._clientId||x.clientId||x.clientName||'');
+ const approaches=periodLogs.filter(x=>['Approach','Follow Up'].includes(x.type));
+ const appointments=periodLogs.filter(x=>x.type==='Appointment');
+ const proposals=periodLogs.filter(x=>/proposal/i.test([x.type,x.nextAction,x.pipelineName].join(' '))||['Prepare Proposal','Present Proposal','Follow Up on Proposal'].includes(x.nextAction));
+ const submissions=periodLogs.filter(x=>x.result==='Submitted'||normalizeStatus(x.pipelineStatusAfter)==='To Approve');
+ const inforce=(db.cases||[]).filter(c=>c.inforce&&String(c.inforce).startsWith(String(year))&&normalizeStatus(c.status)==='Inforce');
+ const countClients=rows=>unique(rows,clientKeyForLog);
+ const active=(cycles||[]).filter(x=>x.status==='active'&&(x.management_status||'active_follow_up')==='active_follow_up').length;
+ const nurture=(cycles||[]).filter(x=>x.status==='active'&&x.management_status==='nurture').length;
+ const dormant=(cycles||[]).filter(x=>x.status==='dormant'||x.management_status==='dormant').length;
+ const reactivated=(cycles||[]).filter(x=>x.previous_cycle_id&&String(x.start_date||'').startsWith(String(year))).length;
+ const fmt=n=>Number(n||0).toLocaleString('en-MY');
+ const pct=(a,b)=>b?Math.round(a/b*100):0;
+ const metric=(label,value,sub='')=>`<div class="activityQuickStat"><b>${fmt(value)}</b><span>${label}</span>${sub?`<small class="muted">${sub}</small>`:''}</div>`;
+ return `<div class="activityPanel" id="salesIntelligenceAnalytics">
+  <div class="activityLogTop"><div><h2 style="margin:0">Sales Intelligence Analytics</h2><div class="small muted">Annual view · based on available recorded data</div></div><button class="secondary" onclick="openHistoricalBackfillCentre()">Historical Backfill Centre</button>
+  <label class="small">Year <select id="siYearSelect" onchange="window.__siYear=this.value;renderProspectEngine()">${Array.from({length:6},(_,i)=>currentYear-i).map(y=>`<option value="${y}" ${y===year?'selected':''}>${y}</option>`).join('')}</select></label></div>
+  <div class="activityQuickStats" style="margin-top:14px">
+   ${metric('NEW PROSPECTS · TOTAL',newProspects)}
+   ${metric('EXISTING CLIENTS · TOTAL',existingClients)}
+   ${metric('EXISTING CONTACTS · TOTAL',existingContacts)}
+   ${metric('UNCLASSIFIED',unclassified,'Historical classification pending')}
+  </div>
+  <h3 style="margin:18px 0 8px">Relationship Management</h3>
+  <div class="activityQuickStats">${metric('ACTIVE FOLLOW-UP',active)}${metric('NURTURE',nurture)}${metric('DORMANT',dormant)}${metric('MEANINGFUL INTERACTIONS',periodInteractions.filter(x=>x.is_meaningful).length)}${metric('REACTIVATION EVENTS',reactivated)}</div>
+  <h3 style="margin:18px 0 8px">Conversion Funnel · ${year}</h3>
+  <div class="activityQuickStats">
+   ${metric('APPROACH / FOLLOW UP',countClients(approaches),`${approaches.length} activity records`)}
+   ${metric('APPOINTMENT ACTIVITIES',countClients(appointments),`${appointments.length} activity records · booked/rescheduled may be included`)}
+   ${metric('PROPOSAL ACTIVITY',countClients(proposals),`${proposals.length} activity records`)}
+   ${metric('SUBMITTED',countClients(submissions),`${submissions.length} activity records`)}
+   ${metric('INFORCE POLICIES',inforce.length,'Based on Inforce Date')}
+  </div>
+  <div class="activityPanel" style="margin-top:14px;background:var(--surface-secondary,rgba(120,120,128,.06))">
+   <h3 style="margin-top:0">Data Coverage</h3>
+   <div class="activityLogTop"><span>Activities linked to a client</span><b>${coverage}%</b></div>
+   <div style="height:8px;border-radius:99px;background:rgba(120,120,128,.18);overflow:hidden"><div style="height:100%;width:${coverage}%;background:var(--ios-blue,#3478f6)"></div></div>
+   <div class="small muted" style="margin-top:8px">${fmt(linkedLogs)} of ${fmt(periodLogs.length)} non-servicing activity records have a client link. Client classification coverage: ${fmt(clientCount-unclassified)} of ${fmt(clientCount)} classified.</div>
+   <div class="small muted" style="margin-top:6px">Important: these are recorded-data counts, not proof of complete historical activity. Existing records without reliable origin or relationship dates remain Unclassified. Funnel stages are indicative and should not be interpreted as cohort conversion rates yet.</div>
+  </div>
+ </div>`+salesIntelligenceAdvancedAnalytics(year);
+}
+
+
+
+function salesIntelligenceAdvancedAnalytics(year){
+ const logs=(activityStore().logs||[]).filter(x=>x.type!=='Policy Servicing');
+ const clients=(db.clients||[]).filter(c=>c&&String(c.client||'').trim());
+ const keyOf=c=>String(c.ic||'').trim()?('ic:'+String(c.ic).trim().toLowerCase()):('name:'+normalizeClientLabel(c.client));
+ const cohortClients=clients.filter(c=>String(c.relationshipDate||'').slice(0,4)===String(year));
+ const cohortKeys=new Set(cohortClients.map(keyOf));
+ const cohortLogs=logs.filter(x=>cohortKeys.has(String(x.clientKey||''))||cohortKeys.has(String(x._clientId||''))||cohortKeys.has(String(x.clientId||''))||cohortClients.some(c=>normalizeClientLabel(c.client)===normalizeClientLabel(x.clientName)));
+ const stage=(arr,fn)=>new Set(arr.filter(fn).map(x=>normalizeClientLabel(x.clientName||x.client||'' )).filter(Boolean)).size;
+ const meeting=stage(cohortLogs,x=>x.type==='Appointment'&&['Held','Meeting Held','Completed','Met Client'].includes(String(x.result||'').trim()));
+ const proposal=stage(cohortLogs,x=>/proposal/i.test([x.type,x.nextAction,x.pipelineName].join(' ')));
+ const submitted=stage(cohortLogs,x=>x.result==='Submitted'||/submission/i.test(x.type||'')||normalizeStatus(x.pipelineStatusAfter)==='To Approve');
+ const inforce=clients.filter(c=>cohortKeys.has(keyOf(c))&&(db.cases||[]).some(p=>normalizeClientLabel(p.client)===normalizeClientLabel(c.client)&&normalizeStatus(p.status)==='Inforce'));
+ const events=logs.filter(x=>String(x.date||'').startsWith(String(year))).sort((a,b)=>String(b.date).localeCompare(String(a.date)));
+ const count=(n)=>Number(n||0).toLocaleString('en-MY');
+ const cohorts=clients.filter(c=>c.relationshipDate&&/^\d{4}/.test(c.relationshipDate)).reduce((a,c)=>{const y=String(c.relationshipDate).slice(0,4);a[y]=(a[y]||0)+1;return a},{});
+ const cohortRows=Object.keys(cohorts).sort().reverse().slice(0,6).map(y=>`<tr><td>${y}</td><td>${count(cohorts[y])}</td></tr>`).join('');
+ return `<div class="activityPanel" style="margin-top:14px">
+ <div class="activityLogTop"><div><h3 style="margin:0">Cohort Conversion Analysis</h3><div class="small muted">按 Relationship Date 所属年份建立 cohort；只统计有日期资料的客户</div></div><span class="small muted">${year} cohort</span></div>
+ <div class="activityQuickStats">
+ <div class="activityQuickStat"><b>${count(cohortClients.length)}</b><span>COHORT CLIENTS</span></div>
+ <div class="activityQuickStat"><b>${count(meeting)}</b><span>MEETING HELD*</span></div>
+ <div class="activityQuickStat"><b>${count(proposal)}</b><span>PROPOSAL ACTIVITY</span></div>
+ <div class="activityQuickStat"><b>${count(submitted)}</b><span>SUBMITTED</span></div>
+ <div class="activityQuickStat"><b>${count(inforce.length)}</b><span>INFORCE CLIENTS</span></div>
+ </div>
+ <div class="small muted" style="margin-top:8px">*Meeting Held 仅排除 Appointment Book / Rescheduled；历史资料若没有准确 Result，仍可能需要人工核实。以上是 cohort 客户中曾记录对应阶段的人数，不代表严格的先后顺序或因果转化率。</div>
+ <h3 style="margin:18px 0 8px">Relationship-Date Cohorts</h3>
+ <table style="width:100%;border-collapse:collapse"><thead><tr><th style="text-align:left;padding:8px">Year</th><th style="text-align:left;padding:8px">Clients with date</th></tr></thead><tbody>${cohortRows||'<tr><td colspan="2">No verified/estimated relationship dates yet</td></tr>'}</tbody></table>
+ <div class="actions"><button class="secondary" onclick="openHistoricalTimeline()">Open Client History Timeline</button></div>
+ <div class="small muted">Historical timeline includes imported and existing activity records, sorted by the actual recorded event date.</div>
+ </div>`;
+}
+function openHistoricalTimeline(){
+ const clients=activityClientRows();
+ const esc=activityEsc;
+ modal('Client History Timeline',`<div class="stack"><label>Client<select id="siTimelineClient" style="width:100%"><option value="">Select client…</option>${clients.map(c=>`<option value="${esc(c.key)}">${esc(c.client)}${c.ic?' · '+esc(c.ic):''}</option>`).join('')}</select></label><div id="siTimelineResults" class="list"><div class="small muted">Select a client to view their recorded history.</div></div></div>`,true);
+ document.getElementById('siTimelineClient').onchange=renderHistoricalTimeline;
+}
+function renderHistoricalTimeline(){
+ const key=document.getElementById('siTimelineClient')?.value,box=document.getElementById('siTimelineResults');if(!box)return;
+ const rows=(activityStore().logs||[]).filter(x=>String(x.clientKey||'')===key||String(x._clientId||'')===key||String(x.clientId||'')===key).sort((a,b)=>String(a.date||'').localeCompare(String(b.date||'')));
+ box.innerHTML=rows.length?rows.map(x=>`<div class="item"><div style="display:flex;justify-content:space-between;gap:10px"><b>${activityEsc(x.type||'Activity')} · ${activityEsc(x.result||'')}</b><span class="small muted">${activityEsc(x.date||'Date unknown')}</span></div><div class="small">${activityEsc(x.pipelineName||x.policyName||'')} ${x.nextAction?'· Next: '+activityEsc(x.nextAction):''}</div>${x.notes?`<div class="small muted">${activityEsc(x.notes)}</div>`:''}<div class="small muted">${x.historicalImport?'Historical import':'Original activity record'}</div></div>`).join(''):'<div class="small muted">No linked activity records found. Imported rows may need stronger client matching.</div>';
+}
+async function previewHistoricalActivities(file){
+ if(!file)return;
+ try{
+  const buf=await file.arrayBuffer(),wb=XLSX.read(buf,{type:'array',cellDates:false}),ws=wb.Sheets[wb.SheetNames[0]],rows=XLSX.utils.sheet_to_json(ws,{defval:''});
+  window.__historicalActivityRows=rows;
+  const target=document.getElementById('historicalActivityPreview');if(!target)return;
+  target.innerHTML=`<div class="section">${rows.length} row(s) detected</div><div class="small muted">Preview only · no records changed yet</div><div class="list">${rows.slice(0,5).map(r=>`<div class="item">${Object.entries(r).slice(0,7).map(([k,v])=>`<div><b>${activityEsc(k)}</b>: ${activityEsc(v)}</div>`).join('')}</div>`).join('')}</div><div class="actions"><button class="primary" onclick="confirmHistoricalActivitiesImport()">Import ${rows.length} Historical Activities</button></div>`;
+ }catch(e){toast('Unable to read file: '+(e.message||e));}
+}
+function confirmHistoricalActivitiesImport(){
+ const rows=window.__historicalActivityRows||[],st=activityStore();
+ const norm=s=>String(s||'').trim().toLowerCase().replace(/\s+/g,' ');
+ const resolve=(name,ic)=>{
+  const masters=db.clients||[];
+  if(ic){const m=masters.filter(c=>String(c.ic||'').trim().replace(/[\s-]/g,'').toLowerCase()===ic.replace(/[\s-]/g,'').toLowerCase());if(m.length===1)return m[0];if(m.length>1)return null;}
+  if(name){const m=masters.filter(c=>norm(c.client)===norm(name));if(m.length===1)return m[0];}
+  return null;
+ };
+ const typeMap={approach:'Approach',followup:'Follow Up',appointment:'Appointment',meeting:'Appointment',meetingheld:'Appointment',proposal:'Proposal',proposalpresented:'Proposal',submission:'Submission',submitted:'Submission',inforce:'Inforce'};
+ let added=0,duplicate=0,unmatched=0,invalid=0;
+ rows.forEach(r=>{
+  const name=String(pickCol(r,['Client Name','Client','Name','Assured Name'])).trim();
+  const ic=String(pickCol(r,['IC','NRIC','Identification No','Identity Card'])).trim();
+  const client=resolve(name,ic);if(!client){unmatched++;return;}
+  const date=normalizeImportedDate(pickCol(r,['Activity Date','Date','Interaction Date','Meeting Date','Proposal Date','Submission Date','Inforce Date']));
+  if(!date||!/^\d{4}-\d{2}-\d{2}$/.test(date)){invalid++;return;}
+  const rawType=norm(pickCol(r,['Activity Type','Type','Stage','Event'])).replace(/[\s_-]+/g,'');
+  const type=typeMap[rawType]||'Other Historical';
+  const result=String(pickCol(r,['Result','Outcome','Contact Result'])).trim();
+  const notes=String(pickCol(r,['Notes','Remarks','Description'])).trim();
+  const fingerprint=[client.ic||normalizeClientLabel(client.client),date,type,result,norm(notes)].join('|');
+  const key='hist_'+fingerprint;
+  if(st.logs.some(x=>x.historicalImportKey===key)){duplicate++;return;}
+  const row={id:key,kind:'detail',date,clientKey:client.ic?'ic:'+String(client.ic).trim().toLowerCase():'name:'+normalizeClientLabel(client.client),clientId:client.ic||'',_clientId:client._cloudId||client._clientId||'',clientName:client.client,type,result,notes,nextAction:'',dueDate:'',pipelineName:'',policyName:'',historicalImport:true,historicalImportKey:key,importedAt:new Date().toISOString(),time:'',prospectTrackRequested:false,prospectSyncStatus:'historical_only'};
+  st.logs.push(row);added++;
+ });
+ if(added)saveActivityStore(st);
+ closeModal();if(added&&window.cloudReady)window.cloudScheduleSync?.();
+ toast(`Historical activities · ${added} added · ${duplicate} duplicates · ${unmatched} unmatched · ${invalid} invalid dates`);
+ if(typeof renderProspectEngine==='function')renderProspectEngine();
+}
+
+function openHistoricalBackfillCentre(){
+ const clients=(db.clients||[]).slice().sort((a,b)=>String(a.client||'').localeCompare(String(b.client||'')));
+ const esc=v=>String(v??'').replace(/[&<>"']/g,m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+ modal('Historical Client Import & Backfill Centre',`
+ <div class="stack">
+  <div class="importHint"><b>用途</b><br>补录旧客户的来源、关系建立日期及日期可信度。不会改写 First Seen in App、Daily Activities 的实际录入时间，也不会把历史资料自动算成新开发业绩。</div>
+  <h3>Manual Backfill</h3>
+  <label>选择客户</label>
+  <select id="hbClient" style="width:100%"><option value="">Select a client…</option>${clients.map((c,i)=>`<option value="${i}">${esc(c.client||'Unnamed')} · ${esc(c.ic||'No IC')}</option>`).join('')}</select>
+  <div class="formGrid">
+   <label>Client Origin<select id="hbOrigin"><option value="unclassified">Not Classified Yet</option><option value="new_prospect">New Prospect</option><option value="existing_contact">Existing Contact</option><option value="existing_client">Existing Client</option></select></label>
+   <label>Relationship Date<input id="hbDate" type="date"></label>
+   <label>Date Verification<select id="hbStatus"><option value="unknown">Unknown</option><option value="estimated">Estimated</option><option value="verified">Verified</option></select></label>
+  </div>
+  <div class="actions"><button class="primary" onclick="saveHistoricalClientBackfill()">Save Client History</button></div>
+  <hr>
+  <h3>Historical Activity Import · Excel / CSV</h3>
+  <div class="small muted">可导入历史 Approach、Follow Up、Meeting、Proposal、Submission、Inforce 记录。必需 Client Name 或 IC，以及 Activity Date；建议提供 Activity Type、Result、Notes。导入前会预览，按客户+日期+类型+结果+备注去重。</div>
+  <input id="historicalActivityFile" type="file" accept=".xlsx,.xls,.csv">
+  <div id="historicalActivityPreview"></div>
+  <hr>
+  <h3>Bulk Import · Client Classification</h3>
+  <div class="small muted">支援栏位：Client Name、IC、Client Origin、Relationship Date、Relationship Date Status。可用 IC 优先匹配，找不到时才用姓名。不会自动新增陌生客户；未匹配行会跳过。</div>
+  <input id="historicalBackfillFile" type="file" accept=".xlsx,.xls,.csv">
+  <div id="historicalBackfillPreview"></div>
+ </div>`,true);
+ const sel=document.getElementById('hbClient');
+ sel.onchange=()=>{const c=clients[Number(sel.value)];if(!c)return;document.getElementById('hbOrigin').value=c.clientOrigin||'unclassified';document.getElementById('hbDate').value=c.relationshipDate||'';document.getElementById('hbStatus').value=c.relationshipDateStatus||'unknown';};
+ document.getElementById('historicalBackfillFile').onchange=e=>previewHistoricalBackfill(e.target.files?.[0]);
+ document.getElementById('historicalActivityFile').onchange=e=>previewHistoricalActivities(e.target.files?.[0]);
+ window.__historicalBackfillClients=clients;
+}
+function saveHistoricalClientBackfill(){
+ const i=document.getElementById('hbClient')?.value;
+ const c=window.__historicalBackfillClients?.[Number(i)];
+ if(i===''||!c){toast('Select a client first');return;}
+ const origin=document.getElementById('hbOrigin').value;
+ const date=document.getElementById('hbDate').value||'';
+ const status=document.getElementById('hbStatus').value;
+ if(!['new_prospect','existing_contact','existing_client','unclassified'].includes(origin)||!['unknown','estimated','verified'].includes(status)){toast('Invalid classification');return;}
+ if(!date&&status!=='unknown'){toast('A date is required for Estimated or Verified');return;}
+ c.clientOrigin=origin;c.relationshipDate=date;c.relationshipDateStatus=date?status:'unknown';
+ save();closeModal();toast('Historical client details saved');
+}
+async function previewHistoricalBackfill(file){
+ if(!file)return;
+ try{
+  const buf=await file.arrayBuffer(),wb=XLSX.read(buf,{type:'array',cellDates:false}),ws=wb.Sheets[wb.SheetNames[0]],rows=XLSX.utils.sheet_to_json(ws,{defval:''});
+  window.__historicalBackfillRows=rows;
+  const preview=rows.slice(0,5);
+  const target=document.getElementById('historicalBackfillPreview');if(!target)return;
+  target.innerHTML=`<div class="section">${rows.length} row(s) detected</div><div class="small muted">Preview only · no data changed yet</div><div class="list">${preview.map(r=>`<div class="item">${Object.entries(r).slice(0,6).map(([k,v])=>`<div><b>${String(k)}</b>: ${String(v)}</div>`).join('')}</div>`).join('')}</div><div class="actions"><button class="primary" onclick="confirmHistoricalBackfillImport()">Import ${rows.length} Row(s)</button></div>`;
+ }catch(e){toast('Unable to read file: '+(e.message||e));}
+}
+function confirmHistoricalBackfillImport(){
+ const rows=window.__historicalBackfillRows||[];
+ let updated=0,skipped=0,invalid=0;
+ const norm=s=>String(s||'').trim().toLowerCase().replace(/\s+/g,' ');
+ rows.forEach(r=>{
+  const name=String(pickCol(r,['Client Name','Client','Name','Assured Name'])).trim();
+  const ic=String(pickCol(r,['IC','NRIC','Identification No','Identity Card'])).trim().replace(/[\s-]/g,'');
+  if(!name&&!ic){skipped++;return;}
+  let c=ic?(db.clients||[]).find(x=>String(x.ic||'').trim().replace(/[\s-]/g,'')===ic):null;
+  if(!c&&name)c=(db.clients||[]).find(x=>norm(x.client)===norm(name));
+  if(!c){skipped++;return;}
+  const rawOrigin=norm(pickCol(r,['Client Origin','Origin','Relationship Type'])).replace(/[\s-]/g,'_');
+  const originMap={'newprospect':'new_prospect','new_prospect':'new_prospect','existingclient':'existing_client','existing_client':'existing_client','existingcontact':'existing_contact','existing_contact':'existing_contact','unclassified':'unclassified','unknown':'unclassified'};
+  const origin=originMap[rawOrigin]||'';
+  const date=normalizeImportedDate(pickCol(r,['Relationship Date','First Contact Date','Client Since','Known Since']));
+  const rawStatus=norm(pickCol(r,['Relationship Date Status','Date Status','Verification'])).replace(/[\s-]/g,'');
+  const statusMap={verified:'verified',confirmed:'verified',estimated:'estimated',approximate:'estimated',unknown:'unknown'};
+  const status=date?(statusMap[rawStatus]||'estimated'):'unknown';
+  if(!origin&&!date){invalid++;return;}
+  if(origin)c.clientOrigin=origin;
+  if(date){c.relationshipDate=date;c.relationshipDateStatus=status;}
+  else if(rawStatus==='unknown'){c.relationshipDate='';c.relationshipDateStatus='unknown';}
+  updated++;
+ });
+ if(updated){save();}
+ closeModal();toast(`Backfill complete · ${updated} updated · ${skipped} unmatched · ${invalid} empty/invalid`);
+}
+
 async function renderProspectEngine(){
  const root=document.getElementById('prospectEngine');if(!root||root.classList.contains('hide'))return;
- if(!window.cloudReady||!window.salesTrackerSupabase){root.innerHTML='<div class="card"><h2>Prospect Reactivation Engine</h2><p>请先登录并等待 Cloud Sync 连接，再使用 Prospect Engine。</p></div>';return;}
- root.innerHTML='<div class="card"><h2>Prospect Reactivation Engine</h2><p>Loading engagement records…</p></div>';
+ if(!window.cloudReady||!window.salesTrackerSupabase){root.innerHTML='<div class="card"><h2>Sales Intelligence</h2><p>请先登录并等待 Cloud Sync 连接，再查看客户生命周期分析。</p></div>';return;}
+ root.innerHTML='<div class="card"><h2>Sales Intelligence</h2><p>Loading client lifecycle and reactivation intelligence…</p></div>';
  try{
   const sb=window.salesTrackerSupabase;
   const {error:dormantError}=await sb.rpc('refresh_dormant_engagement_cycles');
@@ -2286,17 +2537,7 @@ async function renderProspectEngine(){
   const nurture=(cycles||[]).filter(x=>(x.management_status||'active_follow_up')==='nurture'&&x.status==='active');
   const dormant=(cycles||[]).filter(x=>(x.management_status||x.status)==='dormant'||x.status==='dormant');
   const recent=(interactions||[]).slice(0,12);
-  root.innerHTML=`<div class="activityHero"><div class="activityHeroTop"><div><div class="eyebrow">CLIENT RELATIONSHIP · LIFECYCLE</div><h1>Prospect Reactivation</h1><p>Track contact attempts, nurture plans and meaningful engagement. Nurture prospects never become Dormant automatically.</p></div><div class="activityHeroIcon">🔄</div></div><div class="activityQuickStats"><div class="activityQuickStat"><b>${active.length}</b><span>ACTIVE FOLLOW-UP</span></div><div class="activityQuickStat"><b>${nurture.length}</b><span>NURTURE</span></div><div class="activityQuickStat"><b>${dormant.length}</b><span>DORMANT</span></div></div></div>
-  <div class="activityPanel"><div class="activitySectionHead"><div><h2>＋ Record Prospect Interaction</h2><div class="activitySectionSub">Daily Activities will record contact attempts automatically. Only selected meaningful outcomes reset the 90-day timer.</div></div></div><form id="prospectInteractionForm" onsubmit="saveProspectInteraction(event)"><div class="activityFormGrid">
-  <label class="activityFull">Client<select name="clientId" required><option value="">Choose a client…</option>${clients.filter(c=>prospectClientUuid(c)).map(c=>`<option value="${activityEsc(prospectClientUuid(c))}">${activityEsc(c.client)}${c.ic?' · '+activityEsc(c.ic):''}</option>`).join('')}</select></label>
-  <label>Channel<select name="channel"><option>WhatsApp</option><option>Call</option><option>Meeting</option><option>Email</option><option>Other</option></select></label>
-  <label>Direction<select name="direction"><option value="outbound">Outbound</option><option value="inbound">Inbound</option><option value="in_person">In Person</option></select></label>
-  <label>Interaction Type<select name="interactionType"><option>Approach</option><option>Follow Up</option><option>Meet Up</option><option>Proposal Discussion</option><option>Reactivation</option><option>Other</option></select></label>
-  <label>Outcome<select name="outcome"><option value="unknown">Unknown</option><option value="no_reply">No Reply</option><option value="replied">Replied</option><option value="discussed">Discussed</option><option value="appointment_set">Appointment Set</option><option value="completed">Completed</option><option value="declined">Declined</option></select></label>
-  <label class="activityFull"><span><input type="checkbox" name="twoWay" style="width:auto"> Two-way interaction (client responded / real conversation)</span></label>
-  <label class="activityFull"><span><input type="checkbox" name="meaningful" style="width:auto"> Meaningful contact (counts toward 90-day reset)</span></label>
-  <label class="activityFull">Notes<textarea name="notes" rows="2" placeholder="What was discussed?"></textarea></label>
-  <div class="activityFull"><button class="activitySaveBtn" type="submit">Save Interaction</button></div></div></form></div>
+  root.innerHTML=`${salesIntelligenceAnalytics(cycles||[],interactions||[])}<div class="activityHero"><div class="activityHeroTop"><div><div class="eyebrow">CLIENT RELATIONSHIP · LIFECYCLE</div><h1>Sales Intelligence</h1><p>Client lifecycle, follow-up discipline and prospect reactivation. Nurture prospects never become Dormant automatically.</p></div><div class="activityHeroIcon">🔄</div></div><div class="activityQuickStats"><div class="activityQuickStat"><b>${active.length}</b><span>ACTIVE FOLLOW-UP</span></div><div class="activityQuickStat"><b>${nurture.length}</b><span>NURTURE</span></div><div class="activityQuickStat"><b>${dormant.length}</b><span>DORMANT</span></div></div></div>
   <div class="activityPanel"><h2>Engagement Cycles</h2>${(cycles||[]).length?(cycles||[]).map(c=>`<div class="activityLogItem"><div class="activityLogTop"><b>${activityEsc(clientName(c.client_id))} · Cycle ${c.cycle_number}</b><span class="small">${activityEsc(prospectStatusLabel(c))}</span></div><div class="small muted">Started ${activityEsc(c.start_date||'—')} · Last attempt ${activityEsc(c.last_contact_attempt_at?new Date(c.last_contact_attempt_at).toLocaleDateString('en-MY'):'Not recorded')} · Last meaningful ${activityEsc(c.last_meaningful_contact_at?new Date(c.last_meaningful_contact_at).toLocaleDateString('en-MY'):'Not recorded')}</div><div class="activityFormGrid" style="margin-top:10px"><label>Management Status<select id="prospectStatus_${c.id}"><option value="active_follow_up" ${(c.management_status||'active_follow_up')==='active_follow_up'?'selected':''}>Active Follow-up</option><option value="nurture" ${c.management_status==='nurture'?'selected':''}>Nurture / Standby</option><option value="dormant" ${(c.management_status==='dormant'||c.status==='dormant')?'selected':''}>Dormant</option></select></label><label>Next Action Due<input id="prospectDue_${c.id}" type="date" value="${activityEsc(c.next_action_due||'')}"></label><label class="activityFull">Next Action<input id="prospectAction_${c.id}" value="${activityEsc(c.next_action_type||'')}" placeholder="e.g. Follow up, send proposal, check in"></label><div class="activityFull"><button class="secondary" type="button" onclick="setProspectManagement('${c.id}')">Save Management Status</button></div></div>${c.previous_cycle_id?'<div class="small">Reactivated from previous cycle</div>':''}</div>`).join(''):'<div class="activityEmpty">No engagement cycles yet. Record the first prospect interaction to start one.</div>'}</div>
   <div class="activityPanel"><h2>Recent Prospect Interactions</h2>${recent.length?recent.map(x=>`<div class="activityLogItem"><div class="activityLogTop"><b>${activityEsc(clientName(x.client_id))} · ${activityEsc(x.interaction_type||'Interaction')}</b><span class="small">${x.is_meaningful?'Meaningful':x.is_two_way?'Two-way':'One-way / unconfirmed'}</span></div><div class="small muted">${activityEsc(new Date(x.interaction_date).toLocaleString('en-MY'))} · ${activityEsc(x.channel)} · ${activityEsc(x.outcome)}</div>${x.notes?`<div class="small">${activityEsc(x.notes)}</div>`:''}</div>`).join(''):'<div class="activityEmpty">No interactions recorded yet.</div>'}</div>`;
  }catch(e){console.error('Prospect Engine load failed',e);root.innerHTML=`<div class="card"><h2>Prospect Reactivation Engine</h2><p>Could not load records: ${activityEsc(e.message||'Unknown error')}</p><button class="secondary" onclick="renderProspectEngine()">Retry</button></div>`;}
@@ -2403,6 +2644,8 @@ function caseForm(mode,ic='',reduceId='',clientName=''){
  let existingProducts=(cleanIc||cleanName)?[...new Set(db.cases.filter(x=>(cleanIc?String(x.ic||'').trim()===cleanIc:String(x.client||'').trim()===cleanName)&&!['Surrender','Lapse','Ceased'].includes(normalizeStatus(x.status))).map(x=>x.product||x.type))]:[];
  let isReduce=mode==='reduce', base=reduceId?db.cases.find(x=>String(x.id)===String(reduceId)):null;
  if(base)c={...base};
+ const clientMaster=findClientByIdentity(c);
+ if(clientMaster)c={...c,clientOrigin:clientMaster.clientOrigin||'unclassified',firstSeenAt:clientMaster.firstSeenAt||'',relationshipDate:clientMaster.relationshipDate||'',relationshipDateStatus:clientMaster.relationshipDateStatus||'unknown'};
  let productOptions=allProducts().map(p=>`<option ${c.product===p?'selected':''}>${p}</option>`).join('');
  let groupOptions=db.settings.groups.map(g=>`<option ${c.group===g?'selected':''}>${g}</option>`).join('');
  let clientBlock=mode==='new'?`<div class="field"><label>Full Name</label><input name="client" required></div><div class="field"><label>Client IC</label><input name="ic"></div>`:
@@ -2416,7 +2659,11 @@ function caseForm(mode,ic='',reduceId='',clientName=''){
  let inforceVisible=['Inforce','ROP','ROP Revoke','Revival','Cancellation'].includes(currentStatus);
  let benefitBlock=benefitFields(benefits);
  modal(title,`<form class="newClientForm" onsubmit="saveCaseForm(event,'${mode}','${reduceId}')"><div class="formgrid">
- <div class="newClientSection full"><div class="newClientSectionTitle"><span class="sectionIcon">♙</span>Client Information</div>${clientBlock}</div>
+ <div class="newClientSection full"><div class="newClientSectionTitle"><span class="sectionIcon">♙</span>Client Information</div>${clientBlock}
+ <div class="caseDetailGrid" style="margin-top:10px"><div class="field"><label>Client Origin</label><select name="clientOrigin"><option value="new_prospect" ${(c.clientOrigin||(mode==='existing'?'existing_client':mode==='new'?'new_prospect':'unclassified'))==='new_prospect'?'selected':''}>New Prospect</option><option value="existing_client" ${(c.clientOrigin||(mode==='existing'?'existing_client':mode==='new'?'new_prospect':'unclassified'))==='existing_client'?'selected':''}>Existing Client</option><option value="existing_contact" ${(c.clientOrigin||'')==='existing_contact'?'selected':''}>Existing Contact</option><option value="unclassified" ${(c.clientOrigin||(!['new','existing'].includes(mode)?'unclassified':''))==='unclassified'?'selected':''}>Not Classified Yet</option></select></div>
+ <div class="field"><label>Relationship Date</label><input type="date" name="relationshipDate" value="${String(c.relationshipDate||'').replace(/&/g,'&amp;').replace(/"/g,'&quot;')}"><div class="small">Leave blank if you do not know when the relationship started.</div></div>
+ <div class="field"><label>Relationship Date Status</label><select name="relationshipDateStatus"><option value="unknown" ${(!c.relationshipDateStatus||c.relationshipDateStatus==='unknown')?'selected':''}>Unknown</option><option value="estimated" ${c.relationshipDateStatus==='estimated'?'selected':''}>Estimated</option><option value="verified" ${c.relationshipDateStatus==='verified'?'selected':''}>Verified</option></select></div></div>
+ <div class="small">First Seen in App is captured automatically when a new client record is created. It is not the same as Relationship Date.</div></div>
  <div class="newClientSection full"><div class="newClientSectionTitle"><span class="sectionIcon">▥</span>Case Details</div><div class="caseDetailGrid"><div class="field"><label>Status</label><select name="status" id="caseStatus" required>${statusOptions.map(s=>`<option ${currentStatus===s?'selected':''}>${s}</option>`).join('')}</select></div>
  <div class="field"><label>Client Group</label><select name="group" required>${groupOptions}</select></div><div class="field full"><label>Product</label><select name="product"><option value="">— Optional —</option>${productOptions}</select></div><div class="field full"><label>Next Action</label><input name="nextAction" value="${String(c.nextAction||'').replace(/&/g,'&amp;').replace(/"/g,'&quot;').replace(/</g,'&lt;')}" placeholder="例如：发送保费方案 / 安排第二次会面"></div><div class="field"><label>Next Action Due Date</label><input type="date" name="nextActionDueDate" value="${c.nextActionDueDate||c.dueDate||''}"><button type="button" class="textButton" onclick="clearNextActionDate(this)">↺ Reset date</button></div></div></div>
  <div class="newClientSection full"><div class="newClientSectionTitle"><span class="sectionIcon">♢</span>Benefits <span class="sectionHint">Optional · Coverage details below</span></div><div class="benefitList">${benefitBlock}</div></div>
@@ -2464,7 +2711,7 @@ function saveCaseForm(e,mode,reduceId){
    o.commissionStart=calculatedCommencement(o.inforce)||o.inforce||'';
    o.parentId=existing.parentId||'';
  }
- const linkedClient=upsertClient({...(existing?{_clientId:existing._clientId||existing._cloudId}:{}),client:o.client,ic:o.ic,group:o.group,clientStatus:o.status});
+ const linkedClient=upsertClient({...(existing?{_clientId:existing._clientId||existing._cloudId}:{}),client:o.client,ic:o.ic,group:o.group,clientStatus:o.status,clientOrigin:o.clientOrigin,relationshipDate:o.relationshipDate||'',relationshipDateStatus:o.relationshipDateStatus||'unknown'});
  if(linkedClient){o._clientId=ensureClientIdentity(linkedClient);if(existing)existing._clientId=o._clientId;}
  // When a client name is corrected, propagate it to every policy/case for the same client
  // and to linked Activity history (caseId remains the stable relationship key).
@@ -4085,7 +4332,7 @@ function homeNextActionDue(){
    <div class="homeSectionHead"><h3>Recent Added</h3></div>
    <div class="list">${recent.map(c=>`<div class="card leadRow" onclick="profile('${String(c.ic||'').replace(/'/g,"\'")}','${String(c.client||'').replace(/'/g,"\'")}','${(!String(c.ic||'').trim()&&!String(c.client||'').trim())?String(c.id||'').replace(/'/g,"\'"):''}')"><div class="avatar">${initials(c.client)}</div><div class="leadMain"><div class="leadName">${c.client||'-'}</div><div class="leadProduct">${c.product||c.type||'-'}</div></div><div class="leadRight"><div style="font-size:13px;font-weight:750">${money(c.premium||0)} / ${c.payMode||'month'}</div><div class="leadTime">${dateStr(c.inforce)}</div></div></div>`).join('')||'<div class="empty">No active policies yet.</div>'}</div>`;
  }
- function moreMenu(){const dock=typeof normalizedDockPages==='function'?normalizedDockPages():['pipeline','portfolio','contest'];const descriptions={prospectEngine:'Engagement cycles & dormant prospects',pipeline:'Sales opportunities',portfolio:'Active policies',contest:'Targets & progress',sales:'Historical production',clients:'Client directory',coverage:'Protection analysis',income:'Commission & trend',settings:'Appearance & data'};const items=Object.entries(DOCK_PAGE_META).filter(([key])=>!dock.includes(key));const cards=items.map(([key,meta])=>`<div class="card moreItem" role="button" tabindex="0" onclick="closeModal();show('${key}',null)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();closeModal();show('${key}',null)}"><div class="moreIcon">${meta.icon}</div><div class="moreItemText"><b>${meta.label}</b><span>${descriptions[key]||''}</span></div></div>`).join('');modal('More',`<div class="moreGrid">${cards||'<div class="empty">All pages are already on your Dock.</div>'}</div>`,true)}
+ function moreMenu(){const dock=typeof normalizedDockPages==='function'?normalizedDockPages():['pipeline','portfolio','contest'];const descriptions={prospectEngine:'Client lifecycle, nurture and reactivation analytics',pipeline:'Sales opportunities',portfolio:'Active policies',contest:'Targets & progress',sales:'Historical production',clients:'Client directory',coverage:'Protection analysis',income:'Commission & trend',settings:'Appearance & data'};const items=Object.entries(DOCK_PAGE_META).filter(([key])=>!dock.includes(key));const cards=items.map(([key,meta])=>`<div class="card moreItem" role="button" tabindex="0" onclick="closeModal();show('${key}',null)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();closeModal();show('${key}',null)}"><div class="moreIcon">${meta.icon}</div><div class="moreItemText"><b>${meta.label}</b><span>${descriptions[key]||''}</span></div></div>`).join('');modal('More',`<div class="moreGrid">${cards||'<div class="empty">All pages are already on your Dock.</div>'}</div>`,true)}
  window.openMoreMenu=moreMenu;
  window.show=function(id,btn){document.querySelectorAll('main section').forEach(x=>x.classList.add('hide'));let target=id==='portfolio'?'portfolio':id;document.getElementById(target)?.classList.remove('hide');document.querySelectorAll('#nav button').forEach(x=>x.classList.remove('active'));let page=id==='clients'?'portfolio':id;document.querySelector(`#nav button[data-page="${page}"]`)?.classList.add('active');if(id==='more'){moreMenu();return}render()};
  window.render=function(){applyTheme();checkLocalAutoBackup();checkBackupInAppReminder();let activeTheme=db.settings.theme||'light';document.documentElement.classList.toggle('dark-ios',activeTheme==='dark');document.documentElement.classList.toggle('system-theme',activeTheme==='system');document.getElementById('brandSub').textContent='Insurance CRM · Apple Native · V2.9 Daily Coaching Report';iosHome();iosPipeline();iosPortfolio();clients();sales();coverage();contest();income();window.settings();activityRender();let visible=[...document.querySelectorAll('main section')].find(x=>!x.classList.contains('hide'));if(!visible){document.getElementById('home').classList.remove('hide')}};
@@ -4321,7 +4568,7 @@ function homeNextActionDue(){
    }
  };
  // Configurable dock: Home and More are fixed; the three middle shortcuts are user-selectable.
- const DOCK_PAGE_META={prospectEngine:{label:'Prospect Reactivation',icon:'🔄'},activities:{label:'Daily Activities',icon:'📝'},pipeline:{label:'Pipeline',icon:'🗂️'},portfolio:{label:'Portfolio',icon:'📋'},contest:{label:'Contest',icon:'🏆'},sales:{label:'Sales',icon:'📊'},clients:{label:'Clients',icon:'👥'},coverage:{label:'Coverage',icon:'🛡️'},income:{label:'Income',icon:'💰'},settings:{label:'Settings',icon:'⚙️'}};
+ const DOCK_PAGE_META={prospectEngine:{label:'Sales Intelligence',icon:'📈'},activities:{label:'Daily Activities',icon:'📝'},pipeline:{label:'Pipeline',icon:'🗂️'},portfolio:{label:'Portfolio',icon:'📋'},contest:{label:'Contest',icon:'🏆'},sales:{label:'Sales',icon:'📊'},clients:{label:'Clients',icon:'👥'},coverage:{label:'Coverage',icon:'🛡️'},income:{label:'Income',icon:'💰'},settings:{label:'Settings',icon:'⚙️'}};
  function normalizedDockPages(){
    const valid=Array.isArray(db.settings.dockPages)?db.settings.dockPages.filter(k=>DOCK_PAGE_META[k]):[];
    const out=[];for(const k of valid){if(!out.includes(k)&&out.length<3)out.push(k)}
@@ -4653,7 +4900,11 @@ html,body{width:100%!important;max-width:100%!important;overflow-x:hidden!import
     rows.forEach(c=>{ensureCloudId(c);clientMatchKeys(c).forEach(key=>map.set(key,c._cloudId));});
     (db.cases||[]).forEach(c=>{const match=rows.find(r=>clientMatchKeys(r).some(k=>clientMatchKeys(c).includes(k)));if(match){c._clientId=match._cloudId;map.set('id:'+match._cloudId,match._cloudId);}});
     if(!rows.length)return map;
-    const payload=rows.map(c=>({id:c._cloudId,user_id:cloudUser.id,name:json(c.client),ic:json(c.ic)||null,client_group:json(c.group),spouse_income:num(c.spouseIncome||c.spouse_income),monthly_income:num(c.monthlyIncome||c.monthly_income),children:c.children===''||c.children==null?0:num(c.children),youngest_child_age:c.youngestChildAge===''||c.youngestChildAge==null?null:num(c.youngestChildAge),notes:json(c.notes),updated_at:new Date().toISOString()}));
+    const ids=rows.map(c=>c._cloudId);
+    const {data:existingRows,error:existingError}=await sb.from('clients').select('id,client_origin,first_seen_at,relationship_date,relationship_date_status').in('id',ids);
+    if(existingError)throw existingError;
+    const existingById=new Map((existingRows||[]).map(r=>[String(r.id),r]));
+    const payload=rows.map(c=>{const cloud=existingById.get(String(c._cloudId))||{};return {id:c._cloudId,user_id:cloudUser.id,name:json(c.client),ic:json(c.ic)||null,client_group:json(c.group),spouse_income:num(c.spouseIncome||c.spouse_income),monthly_income:num(c.monthlyIncome||c.monthly_income),children:c.children===''||c.children==null?0:num(c.children),youngest_child_age:c.youngestChildAge===''||c.youngestChildAge==null?null:num(c.youngestChildAge),notes:json(c.notes),client_origin:c.clientOrigin&&c.clientOrigin!=='unclassified'?c.clientOrigin:(cloud.client_origin||c.clientOrigin||'unclassified'),relationship_date:c.relationshipDate||cloud.relationship_date||null,relationship_date_status:c.relationshipDateStatus&&c.relationshipDateStatus!=='unknown'?c.relationshipDateStatus:(cloud.relationship_date_status||c.relationshipDateStatus||'unknown'),first_seen_at:c.firstSeenAt||cloud.first_seen_at||null,updated_at:new Date().toISOString()};});
     const {error}=await sb.from('clients').upsert(payload,{onConflict:'id'}); if(error)throw error;
     return map;
   }
@@ -4969,7 +5220,7 @@ html,body{width:100%!important;max-width:100%!important;overflow-x:hidden!import
     return {clients:clientsR.data||[],policies:policiesR.data||[],motions:motionsR.data||[],contests:contestsR.data||[],coverage:covR.data||[],settings:settingsR.data||[],aliases:aliasesR.data||[]};
   }
   function cloudToLocal(data){
-    const clients=(data.clients||[]).map(r=>({_cloudId:r.id,client:r.name||'',ic:r.ic||'',group:r.client_group||'',spouseIncome:num(r.spouse_income),monthlyIncome:num(r.monthly_income),children:num(r.children),youngestChildAge:r.youngest_child_age==null?'':num(r.youngest_child_age),notes:r.notes||''}));
+    const clients=(data.clients||[]).map(r=>({_cloudId:r.id,client:r.name||'',ic:r.ic||'',group:r.client_group||'',spouseIncome:num(r.spouse_income),monthlyIncome:num(r.monthly_income),children:num(r.children),youngestChildAge:r.youngest_child_age==null?'':num(r.youngest_child_age),notes:r.notes||'',clientOrigin:r.client_origin||'unclassified',firstSeenAt:r.first_seen_at||'',relationshipDate:r.relationship_date||'',relationshipDateStatus:r.relationship_date_status||'unknown'}));
     const clientById=new Map(clients.map(c=>[c._cloudId,c]));
     const policies=(data.policies||[]).map(r=>{const c=clientById.get(r.client_id);return{_cloudId:r.id,_clientId:r.client_id||'',id:r.source_reference||r.id,client:c?.client||'',ic:c?.ic||'',group:c?.group||'',policyNumber:r.policy_number||'',kind:r.kind||'Existing Policy',product:normalizeProduct(r.product||''),benefit:typeof r.benefit==='string'?r.benefit:JSON.stringify(r.benefit||{}),inforce:r.inforce_date||'',status:normalizeStatus(r.status||''),payMode:r.payment_mode||'',premium:num(r.premium),term:r.payment_term==null?'':String(r.payment_term),tpc:num(r.tpc),commissionStart:r.inforce_date||'',parentId:'',notes:r.notes||''}});
     const byCloudId=new Map(policies.map(p=>[p._cloudId,p]));
@@ -5085,7 +5336,7 @@ html,body{width:100%!important;max-width:100%!important;overflow-x:hidden!import
     clearTimeout(rtTimer);rtTimer=setTimeout(async()=>{try{await fetchAndApply();cloudSyncStatus('Synced','')}catch(e){console.error(e)}},500);
   }
   async function afterLogin(session){
-    cloudUser=session.user; window.salesTrackerUser=cloudUser; window.cloudReady=true;
+    cloudUser=session.user; window.salesTrackerUser=cloudUser; window.cloudReady=true;try{setTimeout(()=>retryPendingProspectActivities?.(),1200)}catch(retryErr){console.warn('Prospect retry scheduling skipped',retryErr)}
     try{
       const {error}=await sb.from('profiles').upsert({id:cloudUser.id,email:cloudUser.email||'',display_name:cloudUser.user_metadata?.name||cloudUser.email||'',updated_at:new Date().toISOString()},{onConflict:'id'});
       if(error)throw error;
@@ -5675,7 +5926,7 @@ window.svcCreateFromActivity=function(activityId){const log=(activityStore().log
 const oldRender=window.render;window.render=function(){if(oldRender)oldRender();const page=document.querySelector('main section:not(.hide)')?.id;if(page==='home')renderHomeOverview();if(page==='servicing')openPage();if(page==='prospectEngine')renderProspectEngine();};
 function renderHomeOverview(){const home=$('home');if(!home)return;$('homeServicingOverview')?.remove();const s=store(),t=today(),open=s.tasks.filter(x=>!['Completed','Cancelled'].includes(x.status)),over=open.filter(x=>x.dueDate&&x.dueDate<t),due=open.filter(x=>x.dueDate===t),docs=open.filter(x=>x.status==='Pending Document');const html=`<div id="homeServicingOverview" class="card" style="margin-top:14px"><div class="row" style="justify-content:space-between"><b>🧰 Servicing Overview</b><button class="secondary" onclick="openServicingCentre()">View Centre ↗</button></div><div class="grid" style="margin-top:10px"><div><div class="label">Open Tasks</div><div class="metric">${open.length}</div></div><div><div class="label">Overdue</div><div class="metric" style="color:#b42318">${over.length}</div></div><div><div class="label">Due Today</div><div class="metric">${due.length}</div></div><div><div class="label">Pending Documents</div><div class="metric">${docs.length}</div></div></div>${[...over,...due,...docs].filter((x,i,a)=>a.findIndex(y=>y.id===x.id)===i).slice(0,4).map(x=>`<div class="item" onclick="svcEditTask('${esc(x.id)}')" style="cursor:pointer"><b>${esc(x.clientName)} · ${esc(x.title||x.serviceType)}</b><div class="small">${esc(x.status)} · ${esc(x.nextAction||'No next action')} · ${esc(x.dueDate||'No due date')}</div></div>`).join('')||'<div class="small">No servicing tasks need attention.</div>'}</div>`;home.insertAdjacentHTML('beforeend',html);}
 // Initial pending queue safety and online retry.
-window.addEventListener('online',()=>{const s=store();if(s.syncQueue.length&&window.cloudReady)window.cloudScheduleSync?.()});
+window.addEventListener('online',()=>{const s=store();if(s.syncQueue.length&&window.cloudReady)window.cloudScheduleSync?.();try{retryPendingProspectActivities?.()}catch(e){console.warn('Prospect retry skipped',e)}});
 // Final, explicit Prospect page entry point. Do not rely on the layered render() wrappers.
 try {
   const __previousShow = window.show;
