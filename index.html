@@ -2022,13 +2022,6 @@ function activityRender(){
  <label>Appointment Date (optional)<input name="appointmentDate" type="date"></label>
  <label id="activityNextStageWrap">Update Pipeline Stage (optional)<select name="nextStage"><option value="">No status change</option><option value="Standby">Standby · Nurture</option><option value="To Approach">To Approach</option><option value="To Meet Up">To Meet Up</option><option value="To Follow Up">To Follow Up</option><option value="To Submit">To Submit</option><option value="To Approve">To Approve</option></select></label>
  <label class="activityFull">Notes<textarea name="notes" rows="3" placeholder="沟通重点、客户需求、服务内容、会谈结果…"></textarea></label>
- <div class="activityFull" style="border:1px solid var(--ios-line);border-radius:12px;padding:12px;background:var(--ios-card-solid)">
- <b style="display:block;margin-bottom:7px">Prospect Engagement Link (optional)</b>
- <label style="display:flex;gap:9px;align-items:flex-start;font-weight:600;color:var(--ios-text)"><input type="checkbox" name="trackProspect" style="width:auto;margin-top:2px"> Also record this as a Prospect Interaction</label>
- <div class="small muted" style="margin:5px 0 8px">Use for prospect development only. Policy Servicing and existing-client service activities stay separate.</div>
- <label style="display:flex;gap:9px;align-items:flex-start;font-weight:600;color:var(--ios-text)"><input type="checkbox" name="prospectTwoWay" style="width:auto;margin-top:2px"> Client responded / meaningful two-way conversation</label>
- <div class="small muted" style="margin-top:4px">Only mark this when the client actually responds. No Response will not reset the 90-day timer.</div>
- </div>
  <label class="activityFull">Next Action<select name="nextActionPreset" onchange="this.form.elements.nextAction.value=this.value==='Other / Custom'?'':this.value"><option value="">Choose a suggested next action…</option>${ACTIVITY_NEXT_ACTIONS.map(v=>`<option value="${activityEsc(v)}">${activityEsc(v)}</option>`).join('')}<option value="Other / Custom">Other / Custom</option></select><input name="nextAction" placeholder="Or type a specific next action"></label><label class="activityFull">Next Action Due Date<input name="dueDate" type="date"><button type="button" class="textButton" onclick="clearNextActionDate(this)">↺ Reset date</button></label>
  <div class="activityFull"><button class="activitySaveBtn" type="submit">Save Activity</button></div></div></form></div>
  <div class="activitySectionHead"><div><h2>Recent Activities</h2><div class="activitySectionSub" style="margin:4px 0 0">${activityEsc(chosen)} · saved interaction records</div></div><button class="secondary activityExport" onclick="exportActivityLogs()">Export</button></div>
@@ -2063,7 +2056,8 @@ async function queueDailyActivityAsProspect(record,client,twoWay){
  if(!validUuid){updateSaved({prospectSyncStatus:'needs_client_link'});toast('Activity saved. Prospect link needs a verified Client ID.');return;}
  if(!window.cloudReady||!window.salesTrackerSupabase){updateSaved({prospectSyncStatus:'pending_cloud'});toast('Activity saved locally. Prospect link pending Cloud login.');return;}
  const twoWaySafe=!!twoWay&&record.result!=='No Response';
- const meaningful=twoWaySafe;
+ const meaningfulResults=['Interested','Rappo +','Get Referral','Closed case'];
+ const meaningful=twoWaySafe&&meaningfulResults.includes(String(record.result||''));
  const channel=/appointment|meet up/i.test(record.type)?'Meeting':'Other';
  const {data,error}=await window.salesTrackerSupabase.rpc('record_prospect_interaction',{
   p_client_id:uuid,p_channel:channel,p_direction:'outbound',p_interaction_type:record.type,
@@ -2089,15 +2083,15 @@ function saveDetailedActivity(e){
   if(policy&&activityClientKey(policy)!==clientKey){toast('Selected policy does not belong to this client');return}
   const result=String(fd.get('result')||''),type=String(fd.get('type')||''),appointmentDate=String(fd.get('appointmentDate')||''),oldStage=caseObj?normalizeStatus(caseObj.status):'',nextStage=String(fd.get('nextStage')||'');
   const date=String(fd.get('date')||activityDate()),nextAction=String(fd.get('nextAction')||'').trim(),dueDate=String(fd.get('dueDate')||'').trim();
-  const trackProspect=fd.get('trackProspect')==='on',prospectTwoWay=fd.get('prospectTwoWay')==='on';
-  if(prospectTwoWay&&!trackProspect){toast('Select Prospect Interaction before marking two-way contact');return}
-  if(prospectTwoWay&&result==='No Response'){toast('No Response cannot be marked as two-way contact');return}
+  // Prospect interactions are inferred from Activity Type + Contact Result; no extra checkboxes.
+  const prospectActivityTypes=['Approach','Follow Up','Appointment'];
+  const trackProspect=prospectActivityTypes.includes(type);
+  const prospectTwoWay=!!result&&result!=='No Response';
   const record={id:'act_'+Date.now()+'_'+Math.random().toString(36).slice(2,7),kind:'detail',date,clientKey,clientId:client.ic||'',_clientId:client._clientId||'',clientName:client.client||'Linked client',caseId:caseObj?String(caseObj.id):'',pipelineName:caseObj?(caseObj.product||caseObj.type||'New business'):'',policyId:policy?String(policy.id):'',policyName:policy?(policy.product||policy.type||policy.policyNo||'Policy'):'',type,result,appointmentDate,notes:String(fd.get('notes')||'').trim(),nextAction,dueDate,blocker:'',pipelineStatusBefore:oldStage,pipelineStatusAfter:caseObj?(nextStage||oldStage):'',prospectTrackRequested:trackProspect,prospectTwoWay,prospectSyncStatus:trackProspect?'pending':'not_requested',time:new Date().toLocaleTimeString('en-MY',{hour:'2-digit',minute:'2-digit',hour12:false})};
   // First durable write: activity must survive any later ledger/cloud error.
   const st=activityStore();st.logs.push(record);saveActivityStore(st);saved=true;
   if(trackProspect){
-   if(type==='Policy Servicing'){record.prospectSyncStatus='skipped_servicing';saveActivityStore(st);toast('Servicing activity saved separately; not added to Prospect Engine');}
-   else queueDailyActivityAsProspect(record,client,prospectTwoWay).catch(err=>console.error('Prospect interaction link failed',err));
+   queueDailyActivityAsProspect(record,client,prospectTwoWay).catch(err=>console.error('Prospect interaction link failed',err));
   }
   // Policy Servicing activities automatically create a linked servicing task.
   if(type==='Policy Servicing' && (nextAction || dueDate || result==='Submitted' || result==='Pending Document')){
@@ -2197,7 +2191,7 @@ function deleteActivityLog(id){
 }
 function exportActivityLogs(){const blob=new Blob([JSON.stringify(activityStore(),null,2)],{type:'application/json'});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download='CRM_Daily_Activities.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 
-function show(id,btn){document.querySelectorAll('main section').forEach(x=>x.classList.add('hide'));document.getElementById(id).classList.remove('hide');document.querySelectorAll('nav button').forEach(x=>x.classList.remove('active'));btn.classList.add('active');render()};const __salesTrackerShowOriginal=show;show=function(id,btn){__salesTrackerShowOriginal(id,btn);if(id==='servicing'&&window.svcOpenPage)window.svcOpenPage();}
+function show(id,btn){const target=document.getElementById(id);if(!target){console.warn('Sales Tracker page not found:',id);return;}document.querySelectorAll('main section').forEach(x=>x.classList.add('hide'));target.classList.remove('hide');document.querySelectorAll('nav button').forEach(x=>x.classList.remove('active'));if(btn&&btn.classList)btn.classList.add('active');if(typeof render==='function')render();};const __salesTrackerShowOriginal=show;show=function(id,btn){__salesTrackerShowOriginal(id,btn);if(id==='servicing'&&window.svcOpenPage)window.svcOpenPage();if(id==='prospectEngine'&&typeof renderProspectEngine==='function')renderProspectEngine();}
 function closeModal(){document.querySelectorAll('.modal').forEach(x=>x.remove())}
 function modal(title,body,wide=false){let el=document.createElement('div');el.className='modal';const isNewClient=title==='New Business · New Client';const boxClass=isNewClient?'modalBox newClientModal':'modalBox';const heading=isNewClient?'<div class="newClientHeading"><span class="newClientKicker">New Business ·</span><span class="newClientTitle">New Client</span></div>':`<h2 style="margin:4px 0 14px">${title}</h2>`;const closeLabel=isNewClient?'×':'Close';el.innerHTML=`<div class="${boxClass}" style="${wide?'max-width:900px':''}"><div class="modalTop"><div>${heading}</div><button class="modalCloseBtn ${isNewClient?'iconOnly':''}" onclick="this.closest('.modal').remove()">${closeLabel}</button></div>${body}</div>`;document.body.appendChild(el);return el}
 function toast(t){let e=document.createElement('div');e.className='toast';e.textContent=t;document.body.appendChild(e);setTimeout(()=>e.remove(),1800)}
@@ -2257,7 +2251,21 @@ function render(){applyTheme();if(document.getElementById('prospectEngine')&&!do
 
 // Prospect Reactivation Engine — backed by dedicated Supabase tables
 function prospectClientUuid(client){return String(client?._cloudId||client?._clientId||'').trim()}
-function prospectStatusLabel(row){const dt=row.last_meaningful_contact_at||row.start_date;const days=dt?Math.floor((Date.now()-new Date(dt).getTime())/86400000):null;return row.status==='active'&&days!==null&&days>90?'Dormant · awaiting refresh':(row.status||'unknown')}
+function prospectStatusLabel(row){const m=row.management_status||'active_follow_up';return m==='active_follow_up'?'Active Follow-up':m==='nurture'?'Nurture / Standby':m==='dormant'?'Dormant':(row.status||'unknown')}
+async function setProspectManagement(cycleId){
+ const sb=window.salesTrackerSupabase;if(!window.cloudReady||!sb){toast('Cloud session is not ready');return;}
+ const statusEl=document.getElementById('prospectStatus_'+cycleId),dateEl=document.getElementById('prospectDue_'+cycleId),actionEl=document.getElementById('prospectAction_'+cycleId);
+ const managementStatus=String(statusEl?.value||'active_follow_up'),due=String(dateEl?.value||'').trim(),action=String(actionEl?.value||'').trim();
+ const currentCycle=(window.__prospectCyclesCache||[]).find(x=>String(x.id)===String(cycleId));
+ if(currentCycle?.status==='dormant'&&managementStatus!=='dormant'){alert('A Dormant cycle cannot be reopened manually. Record a new meaningful interaction to create a new Engagement Cycle.');return;}
+ if(managementStatus==='nurture'&&!due){alert('Please set a Next Action Due date for Nurture prospects.');return;}
+ const patch={management_status:managementStatus,next_action_due:due||null,next_action_type:action||null,version:undefined,updated_at:new Date().toISOString()};
+ if(managementStatus==='nurture'){patch.nurture_started_at=new Date().toISOString();}
+ if(managementStatus==='active_follow_up'){patch.nurture_started_at=null;}
+ if(managementStatus==='dormant'){patch.next_action_due=null;patch.next_action_type=null;patch.nurture_started_at=null;patch.status='dormant';patch.end_reason='dormant';patch.end_date=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Kuala_Lumpur'});}
+ delete patch.version;
+ const {error}=await sb.from('engagement_cycles').update(patch).eq('id',cycleId);if(error){alert('Could not update Prospect status: '+error.message);return;}toast('Prospect status updated');await renderProspectEngine();
+}
 async function renderProspectEngine(){
  const root=document.getElementById('prospectEngine');if(!root||root.classList.contains('hide'))return;
  if(!window.cloudReady||!window.salesTrackerSupabase){root.innerHTML='<div class="card"><h2>Prospect Reactivation Engine</h2><p>请先登录并等待 Cloud Sync 连接，再使用 Prospect Engine。</p></div>';return;}
@@ -2271,13 +2279,15 @@ async function renderProspectEngine(){
    sb.from('client_interactions').select('*').is('deleted_at',null).eq('interaction_category','prospect').order('interaction_date',{ascending:false}).limit(500)
   ]);
   if(ce)throw ce;if(ie)throw ie;
+  window.__prospectCyclesCache=cycles||[];
   const clients=activityClientRows();
   const clientName=id=>{const c=clients.find(x=>prospectClientUuid(x)===String(id));return c?.client||'Client record'};
-  const active=(cycles||[]).filter(x=>x.status==='active');
-  const dormant=(cycles||[]).filter(x=>x.status==='dormant');
+  const active=(cycles||[]).filter(x=>(x.management_status||'active_follow_up')==='active_follow_up'&&x.status==='active');
+  const nurture=(cycles||[]).filter(x=>(x.management_status||'active_follow_up')==='nurture'&&x.status==='active');
+  const dormant=(cycles||[]).filter(x=>(x.management_status||x.status)==='dormant'||x.status==='dormant');
   const recent=(interactions||[]).slice(0,12);
-  root.innerHTML=`<div class="activityHero"><div class="activityHeroTop"><div><div class="eyebrow">CLIENT RELATIONSHIP · LIFECYCLE</div><h1>Prospect Reactivation</h1><p>Track meaningful two-way contact, dormant prospects and reactivation cycles.</p></div><div class="activityHeroIcon">🔄</div></div><div class="activityQuickStats"><div class="activityQuickStat"><b>${active.length}</b><span>ACTIVE CYCLES</span></div><div class="activityQuickStat"><b>${dormant.length}</b><span>DORMANT CYCLES</span></div><div class="activityQuickStat"><b>${(cycles||[]).length}</b><span>HISTORICAL CYCLES</span></div></div></div>
-  <div class="activityPanel"><div class="activitySectionHead"><div><h2>＋ Record Prospect Interaction</h2><div class="activitySectionSub">One-sided calls/messages do not reset the 90-day timer.</div></div></div><form id="prospectInteractionForm" onsubmit="saveProspectInteraction(event)"><div class="activityFormGrid">
+  root.innerHTML=`<div class="activityHero"><div class="activityHeroTop"><div><div class="eyebrow">CLIENT RELATIONSHIP · LIFECYCLE</div><h1>Prospect Reactivation</h1><p>Track contact attempts, nurture plans and meaningful engagement. Nurture prospects never become Dormant automatically.</p></div><div class="activityHeroIcon">🔄</div></div><div class="activityQuickStats"><div class="activityQuickStat"><b>${active.length}</b><span>ACTIVE FOLLOW-UP</span></div><div class="activityQuickStat"><b>${nurture.length}</b><span>NURTURE</span></div><div class="activityQuickStat"><b>${dormant.length}</b><span>DORMANT</span></div></div></div>
+  <div class="activityPanel"><div class="activitySectionHead"><div><h2>＋ Record Prospect Interaction</h2><div class="activitySectionSub">Daily Activities will record contact attempts automatically. Only selected meaningful outcomes reset the 90-day timer.</div></div></div><form id="prospectInteractionForm" onsubmit="saveProspectInteraction(event)"><div class="activityFormGrid">
   <label class="activityFull">Client<select name="clientId" required><option value="">Choose a client…</option>${clients.filter(c=>prospectClientUuid(c)).map(c=>`<option value="${activityEsc(prospectClientUuid(c))}">${activityEsc(c.client)}${c.ic?' · '+activityEsc(c.ic):''}</option>`).join('')}</select></label>
   <label>Channel<select name="channel"><option>WhatsApp</option><option>Call</option><option>Meeting</option><option>Email</option><option>Other</option></select></label>
   <label>Direction<select name="direction"><option value="outbound">Outbound</option><option value="inbound">Inbound</option><option value="in_person">In Person</option></select></label>
@@ -2287,7 +2297,7 @@ async function renderProspectEngine(){
   <label class="activityFull"><span><input type="checkbox" name="meaningful" style="width:auto"> Meaningful contact (counts toward 90-day reset)</span></label>
   <label class="activityFull">Notes<textarea name="notes" rows="2" placeholder="What was discussed?"></textarea></label>
   <div class="activityFull"><button class="activitySaveBtn" type="submit">Save Interaction</button></div></div></form></div>
-  <div class="activityPanel"><h2>Engagement Cycles</h2>${(cycles||[]).length?(cycles||[]).map(c=>`<div class="activityLogItem"><div class="activityLogTop"><b>${activityEsc(clientName(c.client_id))} · Cycle ${c.cycle_number}</b><span class="small">${activityEsc(prospectStatusLabel(c))}</span></div><div class="small muted">Started ${activityEsc(c.start_date||'—')} · Last meaningful contact ${activityEsc(c.last_meaningful_contact_at?new Date(c.last_meaningful_contact_at).toLocaleDateString('en-MY'):'Not recorded')}</div>${c.previous_cycle_id?'<div class="small">Reactivated from previous cycle</div>':''}</div>`).join(''):'<div class="activityEmpty">No engagement cycles yet. Record the first prospect interaction to start one.</div>'}</div>
+  <div class="activityPanel"><h2>Engagement Cycles</h2>${(cycles||[]).length?(cycles||[]).map(c=>`<div class="activityLogItem"><div class="activityLogTop"><b>${activityEsc(clientName(c.client_id))} · Cycle ${c.cycle_number}</b><span class="small">${activityEsc(prospectStatusLabel(c))}</span></div><div class="small muted">Started ${activityEsc(c.start_date||'—')} · Last attempt ${activityEsc(c.last_contact_attempt_at?new Date(c.last_contact_attempt_at).toLocaleDateString('en-MY'):'Not recorded')} · Last meaningful ${activityEsc(c.last_meaningful_contact_at?new Date(c.last_meaningful_contact_at).toLocaleDateString('en-MY'):'Not recorded')}</div><div class="activityFormGrid" style="margin-top:10px"><label>Management Status<select id="prospectStatus_${c.id}"><option value="active_follow_up" ${(c.management_status||'active_follow_up')==='active_follow_up'?'selected':''}>Active Follow-up</option><option value="nurture" ${c.management_status==='nurture'?'selected':''}>Nurture / Standby</option><option value="dormant" ${(c.management_status==='dormant'||c.status==='dormant')?'selected':''}>Dormant</option></select></label><label>Next Action Due<input id="prospectDue_${c.id}" type="date" value="${activityEsc(c.next_action_due||'')}"></label><label class="activityFull">Next Action<input id="prospectAction_${c.id}" value="${activityEsc(c.next_action_type||'')}" placeholder="e.g. Follow up, send proposal, check in"></label><div class="activityFull"><button class="secondary" type="button" onclick="setProspectManagement('${c.id}')">Save Management Status</button></div></div>${c.previous_cycle_id?'<div class="small">Reactivated from previous cycle</div>':''}</div>`).join(''):'<div class="activityEmpty">No engagement cycles yet. Record the first prospect interaction to start one.</div>'}</div>
   <div class="activityPanel"><h2>Recent Prospect Interactions</h2>${recent.length?recent.map(x=>`<div class="activityLogItem"><div class="activityLogTop"><b>${activityEsc(clientName(x.client_id))} · ${activityEsc(x.interaction_type||'Interaction')}</b><span class="small">${x.is_meaningful?'Meaningful':x.is_two_way?'Two-way':'One-way / unconfirmed'}</span></div><div class="small muted">${activityEsc(new Date(x.interaction_date).toLocaleString('en-MY'))} · ${activityEsc(x.channel)} · ${activityEsc(x.outcome)}</div>${x.notes?`<div class="small">${activityEsc(x.notes)}</div>`:''}</div>`).join(''):'<div class="activityEmpty">No interactions recorded yet.</div>'}</div>`;
  }catch(e){console.error('Prospect Engine load failed',e);root.innerHTML=`<div class="card"><h2>Prospect Reactivation Engine</h2><p>Could not load records: ${activityEsc(e.message||'Unknown error')}</p><button class="secondary" onclick="renderProspectEngine()">Retry</button></div>`;}
 }
