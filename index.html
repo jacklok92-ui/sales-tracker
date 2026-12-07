@@ -5676,6 +5676,31 @@ const oldRender=window.render;window.render=function(){if(oldRender)oldRender();
 function renderHomeOverview(){const home=$('home');if(!home)return;$('homeServicingOverview')?.remove();const s=store(),t=today(),open=s.tasks.filter(x=>!['Completed','Cancelled'].includes(x.status)),over=open.filter(x=>x.dueDate&&x.dueDate<t),due=open.filter(x=>x.dueDate===t),docs=open.filter(x=>x.status==='Pending Document');const html=`<div id="homeServicingOverview" class="card" style="margin-top:14px"><div class="row" style="justify-content:space-between"><b>🧰 Servicing Overview</b><button class="secondary" onclick="openServicingCentre()">View Centre ↗</button></div><div class="grid" style="margin-top:10px"><div><div class="label">Open Tasks</div><div class="metric">${open.length}</div></div><div><div class="label">Overdue</div><div class="metric" style="color:#b42318">${over.length}</div></div><div><div class="label">Due Today</div><div class="metric">${due.length}</div></div><div><div class="label">Pending Documents</div><div class="metric">${docs.length}</div></div></div>${[...over,...due,...docs].filter((x,i,a)=>a.findIndex(y=>y.id===x.id)===i).slice(0,4).map(x=>`<div class="item" onclick="svcEditTask('${esc(x.id)}')" style="cursor:pointer"><b>${esc(x.clientName)} · ${esc(x.title||x.serviceType)}</b><div class="small">${esc(x.status)} · ${esc(x.nextAction||'No next action')} · ${esc(x.dueDate||'No due date')}</div></div>`).join('')||'<div class="small">No servicing tasks need attention.</div>'}</div>`;home.insertAdjacentHTML('beforeend',html);}
 // Initial pending queue safety and online retry.
 window.addEventListener('online',()=>{const s=store();if(s.syncQueue.length&&window.cloudReady)window.cloudScheduleSync?.()});
+// Final, explicit Prospect page entry point. Do not rely on the layered render() wrappers.
+try {
+  const __previousShow = window.show;
+  window.show = function(pageId, button) {
+    if (typeof __previousShow === 'function') __previousShow(pageId, button);
+    if (pageId === 'prospectEngine') {
+      const root = document.getElementById('prospectEngine');
+      if (root) {
+        root.classList.remove('hide');
+        root.innerHTML = '<div class="card"><h2>Prospect Reactivation Engine</h2><p>Loading Prospect records…</p></div>';
+        if (typeof window.renderProspectEngine === 'function') {
+          Promise.resolve().then(() => window.renderProspectEngine()).catch(err => {
+            console.error('Prospect Engine entry error', err);
+            root.innerHTML = '<div class="card"><h2>Prospect Reactivation Engine</h2><p>Unable to open this page: ' + String(err && err.message || err) + '</p><button class="secondary" onclick="window.renderProspectEngine && window.renderProspectEngine()">Retry</button></div>';
+          });
+        } else {
+          root.innerHTML = '<div class="card"><h2>Prospect Reactivation Engine</h2><p>Prospect page renderer is unavailable. Please refresh this file.</p></div>';
+        }
+      }
+    }
+  };
+  window.renderProspectEngine = renderProspectEngine;
+} catch (prospectEntryPatchError) {
+  console.error('Prospect Engine navigation patch failed', prospectEntryPatchError);
+}
 })();</script></body>
 </html>
 <style>.homeContestHomeHead{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:22px}.homeContestHomeHead h3{margin:0}</style>
