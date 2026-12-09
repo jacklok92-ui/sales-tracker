@@ -2808,7 +2808,7 @@ function caseForm(mode,ic='',reduceId='',clientName=''){
  <div class="field"><label>Payment Mode</label><select id="payMode" name="payMode">${[['monthly','Monthly'],['quarterly','Quarterly'],['halfyearly','Half-Yearly'],['yearly','Yearly'],['single','Single Premium']].map(a=>`<option value="${a[0]}" ${c.payMode===a[0]?'selected':''}>${a[1]}</option>`).join('')}</select></div>
  <div class="field"><label>Payment Term</label><select name="term"><option value="20" ${(!c.term||c.term==='20')?'selected':''}>20 Year / Full Pay</option><option value="10" ${c.term==='10'?'selected':''}>10 Year</option><option value="5" ${c.term==='5'?'selected':''}>5 Year</option></select></div>
  <div class="field"><label>TPC (First Year Annual Premium)</label><input id="tpc" name="tpc" readonly></div>
- </div><div class="actions newClientActions">${mode==='edit'?`<button type="button" class="danger deleteClientBtn" onclick="deleteClient('${String(c.ic||'').replace(/'/g, '&#39;')}','${String(c.client||clientName||'').replace(/'/g, '&#39;')}')">Delete Client</button>`:''}<button type="button" class="secondary" onclick="closeModal()">Cancel</button><button class="primary newClientSave"><span>＋</span> Save ${mode==='edit'?'Changes':'New Case'} <b>→</b></button></div></form>`);
+ </div><div class="actions newClientActions">${mode==='edit'?`<button type="button" class="danger deleteClientBtn" onclick="deletePolicy('${String(c.ic||'').replace(/'/g, '&#39;')}','${String(c.id||'').replace(/'/g, '&#39;')}')">Delete This Case</button>`:''}<button type="button" class="secondary" onclick="closeModal()">Cancel</button><button class="primary newClientSave"><span>＋</span> Save ${mode==='edit'?'Changes':'New Case'} <b>→</b></button></div></form>`);
  let f=document.querySelector('.modal form'),p=f.querySelector('#premium'),pm=f.querySelector('#payMode'),t=f.querySelector('#tpc'),st=f.querySelector('#caseStatus'),df=f.querySelector('#inforceDateField'),inf=f.querySelector('#caseInforce');
  function calc(){let x=+p.value||0;t.value=(pm.value==='monthly'?x*12:pm.value==='quarterly'?x*4:pm.value==='halfyearly'?x*2:x).toFixed(2)}
  let lastMotionStatus=currentStatus;
@@ -4587,8 +4587,12 @@ function iosPortfolio(){
  const dock=typeof normalizedDockPages==='function'?normalizedDockPages():['pipeline','portfolio','contest'];
  const descriptions={pipeline:'Sales opportunities',forecast:'Select cases and calculate expected TPC',portfolio:'Active policies',contest:'Targets & progress',sales:'Historical production',clients:'Client directory',coverage:'Protection analysis',income:'Commission & trend',settings:'Appearance & data',servicing:'Claims, appeals and policy servicing tasks'};
  const items=Object.entries(DOCK_PAGE_META).filter(([key])=>!dock.includes(key));
+ // Keep Servicing Centre beside Settings in More; its own opener initializes the servicing view.
  items.push(['servicing',{label:'Servicing Centre',icon:'🧰'}]);
- const cards=items.map(([key,meta])=>`<div class="card moreItem" role="button" tabindex="0" onclick="closeModal();show('${key}',null)" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();closeModal();show('${key}',null)}"><div class="moreIcon">${meta.icon}</div><div class="moreItemText"><b>${meta.label}</b><span>${descriptions[key]||''}</span></div></div>`).join('');
+ const settingsIndex=items.findIndex(([key])=>key==='settings'),servicingIndex=items.findIndex(([key])=>key==='servicing');
+ if(settingsIndex>=0&&servicingIndex>=0){const a=items[settingsIndex];items[settingsIndex]=items[servicingIndex];items[servicingIndex]=a;}
+ const openMoreItem=key=>key==='servicing'?'window.openServicingCentre()':`show('${key}',null)`;
+ const cards=items.map(([key,meta])=>`<div class="card moreItem" role="button" tabindex="0" onclick="closeModal();${openMoreItem(key)}" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();closeModal();${openMoreItem(key)}}"><div class="moreIcon">${meta.icon}</div><div class="moreItemText"><b>${meta.label}</b><span>${descriptions[key]||''}</span></div></div>`).join('');
  const m=modal('More',`<div class="moreGrid moreGridEight">${cards||'<div class="empty">No additional pages.</div>'}</div>`,true);
  if(m){m.style.zIndex='30000';const box=m.querySelector('.modalBox');if(box){box.style.maxWidth='560px';box.style.maxHeight='calc(100dvh - 36px)';box.style.overflowY='auto';}}
 }
